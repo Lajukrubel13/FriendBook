@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">FriendBook</string>
+    <string name="app_full_name">FriendBook Messenger</string>
+    <string name="notification_channel_messages">Messages</string>
+    <string name="notification_channel_messages_desc">New direct and group message alerts</string>
+    <string name="notification_channel_social">Friends &amp; Calls</string>
+    <string name="notification_channel_social_desc">Friend requests, acceptances, and incoming calls</string>
+</resources>
