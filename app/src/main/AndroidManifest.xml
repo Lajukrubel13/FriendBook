@@ -2,10 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Network connectivity for Supabase Auth, PostgREST, Realtime, Storage -->
+    <!-- Network connectivity for Firebase Auth, Cloud Firestore, and Realtime Signaling -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Runtime-requested permissions (no broad storage/media permissions; uses Photo Picker & SAF) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

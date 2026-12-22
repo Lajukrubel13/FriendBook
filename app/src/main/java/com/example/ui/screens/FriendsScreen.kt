@@ -49,7 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -72,14 +75,14 @@ fun FriendsScreen(
     searchResults: List<UserProfile>,
     isSearching: Boolean,
     onSearchQuery: (String) -> Unit,
-    onSendRequest: (String) -> Unit,
-    onAcceptRequest: (String) -> Unit,
+    onSendRequest: (UserProfile) -> Unit,
+    onAcceptRequest: (FriendRequest) -> Unit,
     onRejectRequest: (String) -> Unit,
     onCancelRequest: (String) -> Unit,
     onMessageUser: (UserProfile) -> Unit,
     onCallUser: (UserProfile, String) -> Unit,
     onRemoveFriend: (String) -> Unit,
-    onBlockUser: (String) -> Unit,
+    onBlockUser: (UserProfile) -> Unit,
     onUnblockUser: (String) -> Unit,
     onReportUser: (String, String, String) -> Unit,
     modifier: Modifier = Modifier,
@@ -179,7 +182,7 @@ fun FriendsScreen(
                                         DropdownMenuItem(
                                             text = { Text(strings.blockUser, color = FriendRoseDanger) },
                                             leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null, tint = FriendRoseDanger) },
-                                            onClick = { menuOpen = false; onBlockUser(friend.id) },
+                                            onClick = { menuOpen = false; onBlockUser(friend) },
                                         )
                                         DropdownMenuItem(
                                             text = { Text(strings.reportUser) },
@@ -216,7 +219,7 @@ fun FriendsScreen(
                                         Text(user?.displayName ?: "FriendBook User", style = MaterialTheme.typography.titleSmall)
                                         Text("@${user?.username.orEmpty()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    FilledTonalButton(onClick = { onAcceptRequest(req.id) }, shape = RoundedCornerShape(12.dp)) {
+                                    FilledTonalButton(onClick = { onAcceptRequest(req) }, shape = RoundedCornerShape(12.dp)) {
                                         Icon(Icons.Rounded.Check, contentDescription = null)
                                         Spacer(Modifier.width(4.dp))
                                         Text(strings.accept)
@@ -273,6 +276,18 @@ fun FriendsScreen(
                         },
                         placeholder = { Text(strings.searchUsersHint) },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchText.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    searchText = ""
+                                    onSearchQuery("")
+                                }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = strings.cancel)
+                                }
+                            }
+                        },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSearchQuery(searchText) }),
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth().testTag("friends_search_input"),
@@ -283,10 +298,15 @@ fun FriendsScreen(
                             CircularProgressIndicator()
                         }
                     } else if (searchResults.isEmpty()) {
+                        val cleanedQuery = searchText.trim().trimStart('@').trim()
                         EmptyStateView(
                             illustrationRes = R.drawable.img_empty_messages,
-                            title = strings.tabDiscover,
-                            subtitle = strings.searchUsersHint,
+                            title = if (cleanedQuery.length >= 2) "No users found" else strings.tabDiscover,
+                            subtitle = if (cleanedQuery.length >= 2) {
+                                "No matching profile for \"${searchText.trim()}\". Note: you can't find your own account or users with friend requests turned off."
+                            } else {
+                                strings.searchUsersHint
+                            },
                         )
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -311,7 +331,7 @@ fun FriendsScreen(
                                             pendingSent -> OutlinedButton(onClick = {}, enabled = false) {
                                                 Text(strings.tabSent)
                                             }
-                                            else -> Button(onClick = { onSendRequest(user.id) }, shape = RoundedCornerShape(12.dp)) {
+                                            else -> Button(onClick = { onSendRequest(user) }, shape = RoundedCornerShape(12.dp)) {
                                                 Icon(Icons.Rounded.PersonAdd, contentDescription = null)
                                                 Spacer(Modifier.width(4.dp))
                                                 Text(strings.addFriend)
@@ -341,13 +361,13 @@ fun FriendsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     UserAvatar(
-                                        name = blocked.profile?.displayName ?: "Blocked User",
-                                        photoUrl = blocked.profile?.avatarUrl,
+                                        name = blocked.displayName.ifBlank { "Blocked User" },
+                                        photoUrl = blocked.avatarUrl,
                                         size = 44.dp,
                                     )
                                     Spacer(Modifier.width(12.dp))
                                     Text(
-                                        text = blocked.profile?.displayName ?: blocked.blockedId,
+                                        text = blocked.displayName.ifBlank { blocked.blockedId },
                                         style = MaterialTheme.typography.titleSmall,
                                         modifier = Modifier.weight(1f),
                                     )

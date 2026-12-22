@@ -238,6 +238,7 @@ fun ChatThreadScreen(
         ) {
             items(messages, key = { it.id }) { msg ->
                 val isMine = msg.senderId == myUserId
+                val isDeleted = msg.deleted || msg.deletedAt != null
                 val replyTarget = msg.replyToId?.let { rid -> messages.firstOrNull { it.id == rid } }
                 var menuOpen by remember { mutableStateOf(false) }
 
@@ -260,11 +261,11 @@ fun ChatThreadScreen(
                                 .widthIn(max = 290.dp)
                                 .combinedClickable(
                                     onClick = {},
-                                    onLongClick = { if (msg.deletedAt == null) menuOpen = true },
+                                    onLongClick = { if (!isDeleted) menuOpen = true },
                                 ),
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                if (replyTarget != null && msg.deletedAt == null) {
+                                if (replyTarget != null && !isDeleted) {
                                     Surface(
                                         color = if (isMine) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer,
                                         shape = RoundedCornerShape(8.dp),
@@ -279,7 +280,7 @@ fun ChatThreadScreen(
                                         )
                                     }
                                 }
-                                if (msg.deletedAt != null) {
+                                if (isDeleted) {
                                     Text(
                                         text = strings.messageDeleted,
                                         style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
@@ -319,7 +320,7 @@ fun ChatThreadScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    if (msg.editedAt != null && msg.deletedAt == null) {
+                                    if (msg.editedAt != null && !isDeleted) {
                                         Text(
                                             text = strings.editedLabel,
                                             style = MaterialTheme.typography.labelSmall,
@@ -331,7 +332,7 @@ fun ChatThreadScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isMine) Color.White.copy(alpha = 0.75f) else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    if (isMine && msg.deletedAt == null) {
+                                    if (isMine && !isDeleted) {
                                         Icon(
                                             imageVector = if (msg.status == "sent") Icons.Rounded.Done else Icons.Rounded.DoneAll,
                                             contentDescription = msg.status,

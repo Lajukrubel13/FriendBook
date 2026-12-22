@@ -1,30 +1,44 @@
 package com.example.ui.viewmodel
 
-import android.app.Application
+import android.content.Context
 import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
+import android.util.Log
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.AppLanguage
+import com.example.data.model.AppNotification
 import com.example.data.model.AppPreferences
 import com.example.data.model.AppThemeMode
-import com.example.data.model.AuthResult
+import com.example.data.model.BlockedUser
 import com.example.data.model.CallRecord
 import com.example.data.model.ChatMessage
 import com.example.data.model.ConnectionCheckResult
 import com.example.data.model.Conversation
 import com.example.data.model.ConversationMember
-import com.example.data.model.RealtimeEvent
+import com.example.data.model.FriendRequest
 import com.example.data.model.UserProfile
 import com.example.data.repository.FriendBookRepository
+import com.example.data.webrtc.WebRtcCallManager
+import com.example.data.webrtc.WebRtcConnectionState
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import org.webrtc.EglBase
+import org.webrtc.VideoTrack
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.io.File
-import java.time.Instant
 
 data class ActiveCallUiState(
     val record: CallRecord,
@@ -35,39 +49,27 @@ data class ActiveCallUiState(
     val isCameraOn: Boolean = false,
     val isFrontCamera: Boolean = true,
     val durationSeconds: Int = 0,
+    val connectionState: WebRtcConnectionState = WebRtcConnectionState.IDLE,
+    val localVideoTrack: VideoTrack? = null,
+    val remoteVideoTrack: VideoTrack? = null,
+    val eglBaseContext: EglBase.Context? = null,
+    val mediaError: String? = null,
 )
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
-    val repository = FriendBookRepository(application.applicationContext)
-
-    val preferences: StateFlow<AppPreferences> = repository.preferences.preferencesFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
-
-    val session = repository.session
-    val sessionInitialized = repository.sessionInitialized
-    val currentProfile = repository.currentProfile
-    val conversations = repository.conversations
-    val messagesByConversation = repository.messagesByConversation
-    val friends = repository.friends
-    val incomingRequests = repository.incomingRequests
-    val sentRequests = repository.sentRequests
-    val blockedUsers = repository.blockedUsers
-    val notifications = repository.notifications
-    val callHistory = repository.callHistory
-    val isOnlineNetwork = repository.isOnlineNetwork
-    val isRealtimeConnected = repository.isRealtimeConnected
+@OptIn(ExperimentalCoroutinesApi::class)
+class FriendBookViewModel(
+    private val appContext: Context,
+    private val repository: FriendBookRepository,
+    val currentUserId: String,
+    private val initialFullName: String? = null,
+    private val initialUsername: String? = null,
+) : ViewModel() {
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
     private val _feedbackMessage = MutableStateFlow<String?>(null)
     val feedbackMessage: StateFlow<String?> = _feedbackMessage.asStateFlow()
-
-    private val _authError = MutableStateFlow<String?>(null)
-    val authError: StateFlow<String?> = _authError.asStateFlow()
-
-    private val _verificationEmail = MutableStateFlow<String?>(null)
-    val verificationEmail: StateFlow<String?> = _verificationEmail.asStateFlow()
 
     private val _connectionCheck = MutableStateFlow<ConnectionCheckResult?>(null)
     val connectionCheck: StateFlow<ConnectionCheckResult?> = _connectionCheck.asStateFlow()
@@ -81,11 +83,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
-    private val _typingByConversation = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
-    val typingByConversation: StateFlow<Map<String, Set<String>>> = _typingByConversation.asStateFlow()
+    private var searchJob: Job? = null
 
     private val _activeCall = MutableStateFlow<ActiveCallUiState?>(null)
     val activeCall: StateFlow<ActiveCallUiState?> = _activeCall.asStateFlow()
+
+    private var webRtcManager: WebRtcCallManager? = null
+    private var activeCallIdForRtc: String? = null
+    private var iceCandidatesJob: Job? = null
+    private var rtcStateJob: Job? = null
+    private var callTimerJob: Job? = null
+    private var lastAudioPerm = false
+    private var lastCameraPerm = false
 
     private val _groupMembers = MutableStateFlow<Map<String, List<ConversationMember>>>(emptyMap())
     val groupMembers: StateFlow<Map<String, List<ConversationMember>>> = _groupMembers.asStateFlow()
@@ -93,31 +102,209 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isRecordingVoice = MutableStateFlow(false)
     val isRecordingVoice: StateFlow<Boolean> = _isRecordingVoice.asStateFlow()
 
+    private val _openConversationId = MutableStateFlow<String?>(null)
+
+    private val _isOnlineNetwork = MutableStateFlow(repository.checkConnectivity())
+    val isOnlineNetwork: StateFlow<Boolean> = _isOnlineNetwork.asStateFlow()
+
+    private val _isRealtimeConnected = MutableStateFlow(true)
+    val isRealtimeConnected: StateFlow<Boolean> = _isRealtimeConnected.asStateFlow()
+
+    private val _profileCache = MutableStateFlow<Map<String, UserProfile>>(emptyMap())
+
+    private fun <T> Flow<T>.handleStreamError(tag: String, fallback: T): Flow<T> =
+        this.catch { error ->
+            val fsError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsError == null && error is CancellationException) throw error
+            Log.e("FriendBookVM", "Stream failed for $tag", error)
+            _isRealtimeConnected.value = false
+            _feedbackMessage.value = fsError?.localizedMessage ?: error.localizedMessage ?: "Firestore sync error."
+            emit(fallback)
+        }
+
+    val preferences: StateFlow<AppPreferences> = repository.preferences.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppPreferences())
+
+    val currentProfile: StateFlow<UserProfile?> = repository.observeMyProfile(currentUserId)
+        .handleStreamError("myProfile", null)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    private val rawConversations: StateFlow<List<Conversation>> = repository.observeConversations(currentUserId)
+        .handleStreamError("conversations", emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val conversations: StateFlow<List<Conversation>> = combine(rawConversations, _profileCache) { list, cache ->
+        list.map { conv ->
+            if (conv.isGroup) conv
+            else {
+                val peerId = conv.memberUids.firstOrNull { it != currentUserId }
+                conv.copy(peerProfile = peerId?.let { cache[it] })
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val rawFriendships = repository.observeFriendships(currentUserId)
+        .handleStreamError("friendships", emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val friends: StateFlow<List<UserProfile>> = combine(rawFriendships, _profileCache) { list, cache ->
+        list.mapNotNull { fs ->
+            val friendId = fs.memberUids.firstOrNull { it != currentUserId } ?: return@mapNotNull null
+            cache[friendId] ?: UserProfile(id = friendId, userId = friendId, fullName = "FriendBook User")
+        }.distinctBy { it.effectiveId }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val rawRequests: StateFlow<List<FriendRequest>> = repository.observeFriendRequests(currentUserId)
+        .handleStreamError("friendRequests", emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val incomingRequests: StateFlow<List<FriendRequest>> = rawRequests.map { list ->
+        list.filter { it.receiverId == currentUserId && it.status == "pending" }
+            .map { req ->
+                req.copy(
+                    otherProfile = UserProfile(
+                        id = req.senderId,
+                        userId = req.senderId,
+                        fullName = req.senderName,
+                        username = req.senderUsername,
+                        avatarUrl = req.senderAvatarUrl,
+                    )
+                )
+            }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val sentRequests: StateFlow<List<FriendRequest>> = rawRequests.map { list ->
+        list.filter { it.senderId == currentUserId && it.status == "pending" }
+            .map { req ->
+                req.copy(
+                    otherProfile = UserProfile(
+                        id = req.receiverId,
+                        userId = req.receiverId,
+                        fullName = req.receiverName,
+                        username = req.receiverUsername,
+                        avatarUrl = req.receiverAvatarUrl,
+                    )
+                )
+            }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val blockedUsers: StateFlow<List<BlockedUser>> = repository.observeBlockedUsers(currentUserId)
+        .handleStreamError("blockedUsers", emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val notifications: StateFlow<List<AppNotification>> = repository.observeNotifications(currentUserId)
+        .handleStreamError("notifications", emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val rawCalls: StateFlow<List<CallRecord>> = repository.observeCalls(currentUserId)
+        .handleStreamError("calls", emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val callHistory: StateFlow<List<CallRecord>> = combine(rawCalls, _profileCache) { calls, cache ->
+        calls.map { call ->
+            val isOutgoing = call.callerId == currentUserId
+            val peerId = if (isOutgoing) call.calleeId else call.callerId
+            val fallbackName = if (isOutgoing) call.calleeName else call.callerName
+            val fallbackAvatar = if (isOutgoing) call.calleeAvatarUrl else call.callerAvatarUrl
+            val peer = cache[peerId] ?: UserProfile(
+                id = peerId,
+                userId = peerId,
+                fullName = fallbackName,
+                avatarUrl = fallbackAvatar,
+            )
+            call.copy(peerProfile = peer)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val activeMessages: StateFlow<List<ChatMessage>> = _openConversationId
+        .flatMapLatest { convId ->
+            if (convId == null) flowOf(emptyList())
+            else repository.observeMessages(convId, currentUserId)
+                .handleStreamError("messages/$convId", emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val activeTypingUsers: StateFlow<Set<String>> = _openConversationId
+        .flatMapLatest { convId ->
+            if (convId == null) flowOf(emptySet())
+            else repository.observeTyping(convId, currentUserId)
+                .handleStreamError("typing/$convId", emptySet())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
     init {
         viewModelScope.launch {
-            repository.realtimeEvents.collect { event ->
-                when (event) {
-                    is RealtimeEvent.TypingStatus -> {
-                        val me = session.value?.user?.id
-                        if (event.userId != me) {
-                            val current = _typingByConversation.value[event.conversationId].orEmpty()
-                            val updated = if (event.isTyping) current + event.userId else current - event.userId
-                            _typingByConversation.value = _typingByConversation.value + (event.conversationId to updated)
-                        }
+            repository.ensureMyProfileExists(
+                preferredFullName = initialFullName,
+                preferredUsername = initialUsername,
+            ).onFailure { error ->
+                _feedbackMessage.value = error.localizedMessage ?: "Could not initialize user profile."
+            }
+            _isOnlineNetwork.value = repository.checkConnectivity()
+        }
+
+        // Hydrate peer profiles whenever friendships or direct conversations change
+        viewModelScope.launch {
+            combine(rawFriendships, rawConversations, rawCalls) { fs, convs, calls ->
+                buildSet {
+                    fs.forEach { addAll(it.memberUids) }
+                    convs.forEach { if (!it.isGroup) addAll(it.memberUids) }
+                    calls.forEach { addAll(it.participantUids) }
+                    remove(currentUserId)
+                }.toList()
+            }.collect { neededIds ->
+                val missing = neededIds.filter { it !in _profileCache.value }
+                if (missing.isNotEmpty()) {
+                    val fetched = repository.fetchProfilesByIds(missing)
+                    if (fetched.isNotEmpty()) {
+                        _profileCache.value = _profileCache.value + fetched
                     }
-                    is RealtimeEvent.CallChanged -> {
-                        val active = _activeCall.value
-                        if (active != null && active.record.id == event.callId) {
-                            when (event.status) {
-                                "accepted" -> {
-                                    _activeCall.value = active.copy(isAccepted = true)
-                                    startCallTimer(active.record.id)
-                                }
-                                "ended", "rejected", "missed" -> _activeCall.value = null
+                }
+                _isRealtimeConnected.value = true
+                _isOnlineNetwork.value = repository.checkConnectivity()
+            }
+        }
+
+        // Sync active & incoming call signaling
+        viewModelScope.launch {
+            callHistory.collect { calls ->
+                val current = _activeCall.value
+                if (current != null) {
+                    val updated = calls.firstOrNull { it.id == current.record.id }
+                    if (updated != null) {
+                        when (updated.status) {
+                            "ringing" -> {
+                                _activeCall.value = current.copy(record = updated)
                             }
+                            "accepted" -> {
+                                val newlyAccepted = !current.isAccepted
+                                _activeCall.value = current.copy(isAccepted = true, record = updated)
+                                if (newlyAccepted) {
+                                    startCallTimer(current.record.id)
+                                }
+                                if (!current.isIncoming && !updated.answerSdp.isNullOrBlank()) {
+                                    webRtcManager?.applyRemoteAnswer(updated.answerSdp)
+                                }
+                                if (current.isIncoming && !updated.offerSdp.isNullOrBlank()) {
+                                    webRtcManager?.applyRemoteOfferAndSendAnswer(updated.offerSdp)
+                                }
+                            }
+                            "ended", "rejected", "missed" -> cleanupActiveCall()
                         }
                     }
-                    else -> Unit
+                } else {
+                    val incoming = calls.firstOrNull { it.calleeId == currentUserId && it.status == "ringing" }
+                    val peer = incoming?.peerProfile
+                    if (incoming != null && peer != null) {
+                        _activeCall.value = ActiveCallUiState(
+                            record = incoming,
+                            peer = peer,
+                            isIncoming = true,
+                            isCameraOn = incoming.callType == "video",
+                        )
+                    }
                 }
             }
         }
@@ -127,165 +314,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _feedbackMessage.value = null
     }
 
-    fun clearAuthError() {
-        _authError.value = null
-    }
-
-    fun clearVerificationNotice() {
-        _verificationEmail.value = null
+    fun setOpenConversation(conversationId: String?) {
+        _openConversationId.value = conversationId
     }
 
     fun testConnection() {
         viewModelScope.launch {
             _checkingConnection.value = true
-            _connectionCheck.value = repository.testSupabaseConnection()
+            _connectionCheck.value = repository.testFirestoreConnection()
             _checkingConnection.value = false
         }
     }
 
-    fun signIn(email: String, password: String) {
-        if (email.isBlank() || password.isBlank()) {
-            _authError.value = "Please enter both email and password."
-            return
-        }
-        viewModelScope.launch {
-            _busy.value = true
-            _authError.value = null
-            when (val res = repository.signIn(email, password)) {
-                is AuthResult.Authenticated -> _feedbackMessage.value = "Signed in successfully."
-                is AuthResult.ConfirmationRequired -> _verificationEmail.value = res.email
-                is AuthResult.Error -> _authError.value = res.message
-            }
-            _busy.value = false
-        }
+    fun setPresence(online: Boolean) {
+        viewModelScope.launch { repository.setPresence(online) }
     }
 
-    fun signUp(fullName: String, username: String, email: String, password: String) {
-        val cleanUser = username.trim().lowercase()
-        if (fullName.isBlank() || cleanUser.length < 3 || !email.contains("@") || password.length < 6) {
-            _authError.value = "Enter full name, 3+ char username, valid email, and 6+ char password."
-            return
-        }
+    fun deleteAccount(onDeleted: () -> Unit) {
         viewModelScope.launch {
             _busy.value = true
-            _authError.value = null
-            when (val res = repository.signUp(email, password, fullName, cleanUser)) {
-                is AuthResult.Authenticated -> _feedbackMessage.value = "Account created."
-                is AuthResult.ConfirmationRequired -> _verificationEmail.value = res.email
-                is AuthResult.Error -> _authError.value = res.message
-            }
-            _busy.value = false
-        }
-    }
-
-    fun signInWithGoogleIdToken(idToken: String) {
-        viewModelScope.launch {
-            _busy.value = true
-            _authError.value = null
-            when (val res = repository.signInWithGoogleIdToken(idToken)) {
-                is AuthResult.Authenticated -> _feedbackMessage.value = "Signed in with Google."
-                is AuthResult.ConfirmationRequired -> _verificationEmail.value = res.email
-                is AuthResult.Error -> _authError.value = res.message
-            }
-            _busy.value = false
-        }
-    }
-
-    fun reportAuthError(message: String) {
-        _authError.value = message
-    }
-
-    fun sendPasswordReset(email: String, onSuccess: () -> Unit) {
-        if (!email.contains("@")) {
-            _authError.value = "Please enter a valid email address."
-            return
-        }
-        viewModelScope.launch {
-            _busy.value = true
-            repository.sendPasswordReset(email).fold(
+            repository.deleteMyProfileAndAccount().fold(
                 onSuccess = {
-                    _feedbackMessage.value = "Password reset link sent (if account exists)."
-                    onSuccess()
+                    _feedbackMessage.value = "Account permanently deleted."
+                    onDeleted()
                 },
-                onFailure = { _authError.value = it.message ?: "Failed to send reset link." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not delete account." },
             )
             _busy.value = false
         }
     }
 
-    fun resendVerification(email: String) {
-        viewModelScope.launch {
-            repository.resendVerification(email).fold(
-                onSuccess = { _feedbackMessage.value = "Verification email sent." },
-                onFailure = { _authError.value = it.message ?: "Failed to resend email." },
-            )
-        }
-    }
-
-    fun logout() {
-        viewModelScope.launch { repository.signOut() }
-    }
-
-    fun deleteAccount() {
-        viewModelScope.launch {
-            _busy.value = true
-            repository.deleteAccount().fold(
-                onSuccess = { _feedbackMessage.value = "Account permanently deleted." },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not delete account." },
-            )
-            _busy.value = false
-        }
-    }
-
-    fun refreshAll() {
-        viewModelScope.launch { repository.refreshAllData() }
-    }
-
-    fun searchUsers(query: String) {
-        if (query.trim().length < 2) {
+    fun searchUsers(query: String, immediate: Boolean = false) {
+        searchJob?.cancel()
+        val normalized = query.trim().trimStart('@').trim()
+        if (normalized.length < 2) {
+            _isSearching.value = false
             _searchResults.value = emptyList()
             return
         }
-        viewModelScope.launch {
+        searchJob = viewModelScope.launch {
+            if (!immediate) delay(250L)
             _isSearching.value = true
-            repository.searchUsers(query).fold(
+            repository.searchUsers(normalized).fold(
                 onSuccess = { _searchResults.value = it },
-                onFailure = { _feedbackMessage.value = it.message ?: "Search failed." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Search failed." },
             )
             _isSearching.value = false
         }
     }
 
-    fun sendFriendRequest(userId: String) {
+    fun sendFriendRequest(target: UserProfile) {
         viewModelScope.launch {
-            repository.sendFriendRequest(userId).fold(
+            repository.sendFriendRequest(currentProfile.value, target).fold(
                 onSuccess = { _feedbackMessage.value = "Friend request sent." },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not send request." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not send request." },
             )
         }
     }
 
-    fun acceptFriendRequest(requestId: String) {
+    fun acceptFriendRequest(request: FriendRequest) {
         viewModelScope.launch {
-            repository.acceptFriendRequest(requestId).fold(
+            repository.acceptFriendRequest(request).fold(
                 onSuccess = { _feedbackMessage.value = "Friend request accepted." },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not accept request." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not accept request." },
             )
         }
     }
 
     fun rejectFriendRequest(requestId: String) {
         viewModelScope.launch {
-            repository.rejectFriendRequest(requestId).onFailure {
-                _feedbackMessage.value = it.message ?: "Action failed."
+            repository.updateFriendRequestStatus(requestId, "rejected").onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Action failed."
             }
         }
     }
 
     fun cancelFriendRequest(requestId: String) {
         viewModelScope.launch {
-            repository.cancelFriendRequest(requestId).onFailure {
-                _feedbackMessage.value = it.message ?: "Action failed."
+            repository.updateFriendRequestStatus(requestId, "cancelled").onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Action failed."
             }
         }
     }
@@ -294,16 +401,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.removeFriend(friendId).fold(
                 onSuccess = { _feedbackMessage.value = "Friend removed." },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not remove friend." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not remove friend." },
             )
         }
     }
 
-    fun blockUser(userId: String) {
+    fun blockUser(target: UserProfile) {
         viewModelScope.launch {
-            repository.blockUser(userId).fold(
+            repository.blockUser(target).fold(
                 onSuccess = { _feedbackMessage.value = "User blocked." },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not block user." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not block user." },
             )
         }
     }
@@ -312,7 +419,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.unblockUser(userId).fold(
                 onSuccess = { _feedbackMessage.value = "User unblocked." },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not unblock user." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not unblock user." },
             )
         }
     }
@@ -322,7 +429,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.reportUser(userId, reason, details).fold(
                 onSuccess = { _feedbackMessage.value = "Report submitted." },
-                onFailure = { _feedbackMessage.value = it.message ?: "Report failed." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Report failed." },
             )
         }
     }
@@ -331,8 +438,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _busy.value = true
             repository.openDirectConversation(otherUserId).fold(
-                onSuccess = { convId -> onOpen(convId) },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not open chat." },
+                onSuccess = { convId ->
+                    _openConversationId.value = convId
+                    onOpen(convId)
+                },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not open chat." },
             )
             _busy.value = false
         }
@@ -345,90 +455,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _busy.value = true
-            repository.createGroup(name, photoUri, memberIds).fold(
-                onSuccess = { onCreated(it) },
-                onFailure = { _feedbackMessage.value = it.message ?: "Group creation failed." },
+            repository.createGroup(name, memberIds).fold(
+                onSuccess = {
+                    if (photoUri != null) {
+                        _feedbackMessage.value = "Group created. Binary group photo upload requires enabling Firebase Storage in Firebase Console."
+                    }
+                    _openConversationId.value = it.id
+                    onCreated(it)
+                },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Group creation failed." },
             )
             _busy.value = false
         }
     }
 
-    fun loadGroupMembers(conversationId: String) {
+    fun loadGroupMembers(conversation: Conversation) {
         viewModelScope.launch {
-            repository.fetchGroupMembers(conversationId).onSuccess { list ->
-                _groupMembers.value = _groupMembers.value + (conversationId to list)
-            }
+            val list = repository.fetchGroupMembers(conversation)
+            _groupMembers.value = _groupMembers.value + (conversation.id to list)
         }
     }
 
-    fun addGroupMember(conversationId: String, userId: String) {
+    fun addGroupMember(conversation: Conversation, userId: String) {
         viewModelScope.launch {
-            repository.addGroupMember(conversationId, userId).fold(
+            repository.addGroupMember(conversation, userId).fold(
                 onSuccess = {
-                    loadGroupMembers(conversationId)
+                    loadGroupMembers(conversation.copy(memberUids = (conversation.memberUids + userId).distinct()))
                     _feedbackMessage.value = "Member added."
                 },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not add member." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not add member." },
             )
         }
     }
 
-    fun removeGroupMember(conversationId: String, userId: String, onLeft: (() -> Unit)? = null) {
+    fun removeGroupMember(conversation: Conversation, userId: String, onLeft: (() -> Unit)? = null) {
         viewModelScope.launch {
-            repository.removeGroupMember(conversationId, userId).fold(
+            repository.removeGroupMember(conversation, userId).fold(
                 onSuccess = {
-                    if (userId == session.value?.user?.id) {
+                    if (userId == currentUserId) {
+                        _openConversationId.value = null
                         onLeft?.invoke()
                     } else {
-                        loadGroupMembers(conversationId)
+                        loadGroupMembers(conversation.copy(memberUids = conversation.memberUids.filter { it != userId }))
                     }
                 },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not update members." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not update members." },
             )
         }
     }
 
-    fun openConversationMessages(conversationId: String) {
-        viewModelScope.launch { repository.loadMessages(conversationId) }
-    }
-
-    fun sendTextMessage(conversationId: String, content: String, replyToId: String?) {
+    fun sendTextMessage(conversation: Conversation, content: String, replyToId: String?) {
         val clean = content.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            repository.sendTextMessage(conversationId, clean, replyToId).onFailure {
-                _feedbackMessage.value = it.message ?: "Message failed to send."
-            }
-            repository.sendTypingIndicator(conversationId, false)
+            repository.sendMessage(conversation = conversation, content = clean, messageType = "text", replyToId = replyToId)
+                .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Message failed to send." }
+            repository.setTypingStatus(conversation, false)
         }
     }
 
-    fun sendAttachment(conversationId: String, uri: Uri, type: String) {
+    fun sendAttachment(conversation: Conversation, uri: Uri, type: String) {
         viewModelScope.launch {
             _busy.value = true
-            repository.sendAttachmentMessage(conversationId, uri, type).onFailure {
-                _feedbackMessage.value = it.message ?: "Attachment upload failed."
-            }
+            repository.sendAttachmentMetadata(conversation, uri, type).fold(
+                onSuccess = {
+                    _feedbackMessage.value = "Attachment metadata sent (binary upload requires Firebase Storage)."
+                },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Attachment failed." },
+            )
             _busy.value = false
         }
     }
 
-    fun toggleVoiceRecording(conversationId: String) {
+    fun toggleVoiceRecording(conversation: Conversation) {
         if (_isRecordingVoice.value) {
             val recorded = repository.mediaHelper.stopVoiceRecording()
             _isRecordingVoice.value = false
             if (recorded != null) {
                 val (file, durationMs) = recorded
                 viewModelScope.launch {
-                    repository.sendVoiceNoteMessage(conversationId, file, durationMs).onFailure {
-                        _feedbackMessage.value = it.message ?: "Voice note upload failed."
-                    }
+                    repository.sendVoiceNoteMetadata(conversation, file, durationMs).fold(
+                        onSuccess = {
+                            _feedbackMessage.value = "Voice note metadata sent (audio upload requires Firebase Storage)."
+                        },
+                        onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Voice note failed." },
+                    )
                 }
             }
         } else {
             repository.mediaHelper.startVoiceRecording().fold(
                 onSuccess = { _isRecordingVoice.value = true },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not start microphone." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not start microphone." },
             )
         }
     }
@@ -437,21 +554,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (newContent.isBlank()) return
         viewModelScope.launch {
             repository.editMessage(conversationId, message.id, newContent.trim()).onFailure {
-                _feedbackMessage.value = it.message ?: "Could not edit message."
+                _feedbackMessage.value = it.localizedMessage ?: "Could not edit message."
             }
         }
     }
 
     fun deleteMessage(conversationId: String, messageId: String) {
         viewModelScope.launch {
-            repository.deleteMessage(conversationId, messageId).onFailure {
-                _feedbackMessage.value = it.message ?: "Could not delete message."
+            repository.softDeleteMessage(conversationId, messageId).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not delete message."
             }
         }
     }
 
-    fun notifyTyping(conversationId: String, isTyping: Boolean) {
-        repository.sendTypingIndicator(conversationId, isTyping)
+    fun notifyTyping(conversation: Conversation, isTyping: Boolean) {
+        viewModelScope.launch {
+            repository.setTypingStatus(conversation, isTyping)
+        }
     }
 
     fun saveProfile(
@@ -466,21 +585,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _busy.value = true
             repository.updateProfile(fullName, username, bio, showOnline, showLastSeen, allowRequests).fold(
                 onSuccess = { _feedbackMessage.value = "Profile saved." },
-                onFailure = { _feedbackMessage.value = it.message ?: "Profile update failed." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Profile update failed." },
             )
             _busy.value = false
         }
     }
 
-    fun uploadProfilePhoto(uri: Uri) {
-        viewModelScope.launch {
-            _busy.value = true
-            repository.uploadProfilePhoto(uri).fold(
-                onSuccess = { _feedbackMessage.value = "Profile photo updated." },
-                onFailure = { _feedbackMessage.value = it.message ?: "Photo upload failed." },
-            )
-            _busy.value = false
-        }
+    fun onPickProfilePhoto(@Suppress("UNUSED_PARAMETER") uri: Uri) {
+        _feedbackMessage.value = "Custom photo upload requires enabling Firebase Storage in the Firebase Console. Your Google profile photo is shown automatically."
     }
 
     fun markNotificationRead(id: String) {
@@ -488,12 +600,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun markAllNotificationsRead() {
-        viewModelScope.launch { repository.markAllNotificationsRead() }
+        val unreadIds = notifications.value.filter { !it.isRead }.map { it.id }
+        viewModelScope.launch { repository.markAllNotificationsRead(unreadIds) }
     }
 
     fun startCall(peer: UserProfile, conversationId: String?, callType: String) {
         viewModelScope.launch {
-            repository.initiateCall(peer, conversationId, callType).fold(
+            repository.initiateCall(currentProfile.value, peer, conversationId, callType).fold(
                 onSuccess = { rec ->
                     _activeCall.value = ActiveCallUiState(
                         record = rec,
@@ -502,18 +615,144 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isCameraOn = callType == "video",
                     )
                 },
-                onFailure = { _feedbackMessage.value = it.message ?: "Could not initiate call signaling." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not initiate call signaling." },
             )
         }
     }
 
+    fun onCallPermissionsReady(callId: String, hasAudioPermission: Boolean, hasCameraPermission: Boolean) {
+        lastAudioPerm = hasAudioPermission
+        lastCameraPerm = hasCameraPermission
+        val current = _activeCall.value ?: return
+        if (current.record.id != callId) return
+        if (current.isIncoming && !current.isAccepted) return
+
+        val manager = ensureWebRtcManager(current)
+        manager.start(
+            hasAudioPermission = hasAudioPermission,
+            hasCameraPermission = hasCameraPermission,
+            startAsCaller = !current.isIncoming,
+        )
+        manager.setMuted(current.isMuted)
+        manager.setCameraEnabled(current.isCameraOn)
+
+        if (!current.isIncoming && !current.record.answerSdp.isNullOrBlank()) {
+            manager.applyRemoteAnswer(current.record.answerSdp)
+        }
+        if (current.isIncoming && !current.record.offerSdp.isNullOrBlank()) {
+            manager.applyRemoteOfferAndSendAnswer(current.record.offerSdp)
+        }
+    }
+
+    private fun ensureWebRtcManager(current: ActiveCallUiState): WebRtcCallManager {
+        val callId = current.record.id
+        val existing = webRtcManager
+        if (existing != null && activeCallIdForRtc == callId) return existing
+
+        releaseWebRtcOnly()
+        activeCallIdForRtc = callId
+        val isVideo = current.record.callType == "video"
+        val participants = current.record.participantUids
+
+        val manager = WebRtcCallManager(
+            context = appContext,
+            isVideoCall = isVideo,
+            onLocalOffer = { sdp ->
+                viewModelScope.launch {
+                    repository.saveCallOffer(callId, sdp)
+                        .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Failed to publish call offer." }
+                }
+            },
+            onLocalAnswer = { sdp ->
+                viewModelScope.launch {
+                    repository.saveCallAnswer(callId, sdp)
+                        .onFailure { _feedbackMessage.value = it.localizedMessage ?: "Failed to publish call answer." }
+                }
+            },
+            onLocalIceCandidate = { sdpMid, sdpMLineIndex, candidate ->
+                viewModelScope.launch {
+                    repository.addIceCandidate(
+                        callId = callId,
+                        participantUids = participants,
+                        sdpMid = sdpMid,
+                        sdpMLineIndex = sdpMLineIndex,
+                        candidate = candidate,
+                    )
+                }
+            },
+        )
+        webRtcManager = manager
+
+        _activeCall.value = _activeCall.value?.let {
+            if (it.record.id == callId) it.copy(eglBaseContext = manager.eglBaseContext) else it
+        }
+
+        data class RtcSnapshot(
+            val localTrack: VideoTrack?,
+            val remoteTrack: VideoTrack?,
+            val connState: WebRtcConnectionState,
+            val mediaErr: String?,
+            val isFront: Boolean,
+        )
+
+        rtcStateJob = viewModelScope.launch {
+            combine(
+                manager.localVideoTrack,
+                manager.remoteVideoTrack,
+                manager.connectionState,
+                manager.mediaError,
+                manager.isFrontCamera,
+            ) { localTrack, remoteTrack, connState, mediaErr, isFront ->
+                RtcSnapshot(localTrack, remoteTrack, connState, mediaErr, isFront)
+            }.collect { snap ->
+                val latest = _activeCall.value
+                if (latest != null && latest.record.id == callId) {
+                    _activeCall.value = latest.copy(
+                        localVideoTrack = snap.localTrack,
+                        remoteVideoTrack = snap.remoteTrack,
+                        connectionState = snap.connState,
+                        mediaError = snap.mediaErr,
+                        isFrontCamera = snap.isFront,
+                        eglBaseContext = manager.eglBaseContext,
+                    )
+                }
+            }
+        }
+
+        iceCandidatesJob = viewModelScope.launch {
+            repository.observeIceCandidates(callId, currentUserId)
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Log.w("FriendBookVM", "ICE candidate stream ended for $callId", error)
+                }
+                .collect { candidates ->
+                    candidates.forEach { doc ->
+                        if (doc.senderId != currentUserId && doc.candidate.isNotBlank()) {
+                            manager.addRemoteIceCandidate(
+                                id = doc.id.ifBlank { "${doc.senderId}_${doc.sdpMLineIndex}_${doc.candidate}" },
+                                sdpMid = doc.sdpMid,
+                                sdpMLineIndex = doc.sdpMLineIndex.toInt(),
+                                candidateSdp = doc.candidate,
+                            )
+                        }
+                    }
+                }
+        }
+
+        return manager
+    }
+
     fun acceptActiveCall() {
         val current = _activeCall.value ?: return
-        _activeCall.value = current.copy(isAccepted = true)
+        val updated = current.copy(isAccepted = true)
+        _activeCall.value = updated
         viewModelScope.launch {
-            repository.updateCallState(current.record.id, "accepted", startedAt = Instant.now().toString())
+            repository.updateCallState(current.record.id, "accepted", durationSeconds = 0L)
         }
         startCallTimer(current.record.id)
+        if (lastAudioPerm || lastCameraPerm) {
+            onCallPermissionsReady(current.record.id, lastAudioPerm, lastCameraPerm)
+        }
     }
 
     fun endActiveCall(reject: Boolean = false) {
@@ -523,30 +762,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             current.isAccepted -> "ended"
             else -> "missed"
         }
-        _activeCall.value = null
+        cleanupActiveCall()
         viewModelScope.launch {
             repository.updateCallState(
                 callId = current.record.id,
                 status = status,
-                durationSeconds = current.durationSeconds,
+                durationSeconds = current.durationSeconds.toLong(),
             )
         }
     }
 
     fun toggleCallMute() {
-        _activeCall.value = _activeCall.value?.let { it.copy(isMuted = !it.isMuted) }
+        val current = _activeCall.value ?: return
+        val next = !current.isMuted
+        _activeCall.value = current.copy(isMuted = next)
+        webRtcManager?.setMuted(next)
     }
 
     fun toggleCallCamera() {
-        _activeCall.value = _activeCall.value?.let { it.copy(isCameraOn = !it.isCameraOn) }
+        val current = _activeCall.value ?: return
+        val next = !current.isCameraOn
+        _activeCall.value = current.copy(isCameraOn = next)
+        webRtcManager?.setCameraEnabled(next)
     }
 
     fun switchCallCamera() {
-        _activeCall.value = _activeCall.value?.let { it.copy(isFrontCamera = !it.isFrontCamera) }
+        webRtcManager?.switchCamera()
     }
 
     private fun startCallTimer(callId: String) {
-        viewModelScope.launch {
+        callTimerJob?.cancel()
+        callTimerJob = viewModelScope.launch {
             while (_activeCall.value?.record?.id == callId && _activeCall.value?.isAccepted == true) {
                 delay(1_000L)
                 val curr = _activeCall.value ?: break
@@ -555,6 +801,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private fun releaseWebRtcOnly() {
+        iceCandidatesJob?.cancel()
+        iceCandidatesJob = null
+        rtcStateJob?.cancel()
+        rtcStateJob = null
+        webRtcManager?.release()
+        webRtcManager = null
+        activeCallIdForRtc = null
+    }
+
+    private fun cleanupActiveCall() {
+        callTimerJob?.cancel()
+        callTimerJob = null
+        releaseWebRtcOnly()
+        _activeCall.value = null
+    }
+
+    override fun onCleared() {
+        cleanupActiveCall()
+        super.onCleared()
     }
 
     fun setThemeMode(mode: AppThemeMode) {

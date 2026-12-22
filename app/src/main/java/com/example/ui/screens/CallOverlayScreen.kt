@@ -2,10 +2,12 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,43 +20,59 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Cameraswitch
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.example.config.SupabaseConfig
+import com.example.data.webrtc.WebRtcConnectionState
 import com.example.ui.components.UserAvatar
 import com.example.ui.localization.LocalStrings
 import com.example.ui.theme.FriendEmeraldOnline
 import com.example.ui.theme.FriendRoseDanger
 import com.example.ui.viewmodel.ActiveCallUiState
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
 
 @Composable
 fun CallOverlayScreen(
     call: ActiveCallUiState,
+    onPermissionsReady: (callId: String, hasAudio: Boolean, hasCamera: Boolean) -> Unit,
     onAccept: () -> Unit,
     onReject: () -> Unit,
     onEnd: () -> Unit,
@@ -68,24 +86,80 @@ fun CallOverlayScreen(
     val context = LocalContext.current
     val isVideo = call.record.callType == "video"
 
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var permissionsResolved by remember(call.record.id) {
+        mutableStateOf(hasAudioPermission && (!isVideo || hasCameraPermission))
+    }
+
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
+    ) { grants ->
+        hasAudioPermission = grants[Manifest.permission.RECORD_AUDIO]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        hasCameraPermission = grants[Manifest.permission.CAMERA]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        permissionsResolved = true
+    }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(call.record.id, isVideo) {
         val needed = buildList {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.RECORD_AUDIO)
-            }
-            if (isVideo && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.CAMERA)
-            }
+            if (!hasAudioPermission) add(Manifest.permission.RECORD_AUDIO)
+            if (isVideo && !hasCameraPermission) add(Manifest.permission.CAMERA)
         }
-        if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray())
+        if (needed.isNotEmpty()) {
+            permLauncher.launch(needed.toTypedArray())
+        } else {
+            permissionsResolved = true
+        }
+    }
+
+    LaunchedEffect(call.record.id, call.isAccepted, permissionsResolved, hasAudioPermission, hasCameraPermission) {
+        if (permissionsResolved) {
+            onPermissionsReady(call.record.id, hasAudioPermission, hasCameraPermission)
+        }
     }
 
     val mm = "%02d".format(call.durationSeconds / 60)
     val ss = "%02d".format(call.durationSeconds % 60)
+    val eglContext = call.eglBaseContext
+    val showRemoteVideo = isVideo && call.remoteVideoTrack != null && eglContext != null
+    val showLocalVideo = isVideo && call.isCameraOn && hasCameraPermission && call.localVideoTrack != null && eglContext != null
+    val hasAnyVideo = showRemoteVideo || showLocalVideo
+
+    val statusText = when {
+        call.connectionState == WebRtcConnectionState.FAILED -> "Connection failed"
+        call.connectionState == WebRtcConnectionState.RECONNECTING -> strings.reconnecting
+        call.isAccepted && call.connectionState == WebRtcConnectionState.CONNECTED -> "${strings.callAccepted} • $mm:$ss"
+        call.isAccepted && isVideo && !showRemoteVideo -> "Waiting for video… • $mm:$ss"
+        call.isAccepted -> "Connecting… • $mm:$ss"
+        call.isIncoming -> strings.incomingCall
+        else -> strings.calling
+    }
+
+    val badgeText = when {
+        showRemoteVideo -> "Live HD"
+        call.connectionState == WebRtcConnectionState.CONNECTED -> "Connected"
+        call.connectionState == WebRtcConnectionState.RECONNECTING -> "Reconnecting"
+        call.connectionState == WebRtcConnectionState.FAILED -> "Failed"
+        showLocalVideo -> "Your Camera"
+        else -> null
+    }
+
+    val badgeColor = when {
+        showRemoteVideo || call.connectionState == WebRtcConnectionState.CONNECTED -> FriendEmeraldOnline
+        call.connectionState == WebRtcConnectionState.FAILED -> FriendRoseDanger
+        call.connectionState == WebRtcConnectionState.RECONNECTING -> Color(0xFFF59E0B)
+        else -> Color.White.copy(alpha = 0.25f)
+    }
 
     Box(
         modifier = Modifier
@@ -94,78 +168,182 @@ fun CallOverlayScreen(
                 Brush.verticalGradient(
                     colors = listOf(Color(0xFF0A2463), Color(0xFF1565FF), Color(0xFF0B132B))
                 )
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(24.dp),
+            ),
     ) {
+        // Primary full-screen video: remote peer when connected, else local preview while ringing/connecting
+        when {
+            showRemoteVideo -> {
+                WebRtcVideoSurface(
+                    track = call.remoteVideoTrack,
+                    eglContext = eglContext,
+                    mirror = false,
+                    isOverlay = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+            showLocalVideo -> {
+                WebRtcVideoSurface(
+                    track = call.localVideoTrack,
+                    eglContext = eglContext,
+                    mirror = call.isFrontCamera,
+                    isOverlay = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        // Top & bottom scrims keep text and controls legible over live video
+        if (hasAnyVideo) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.55f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.65f),
+                            )
+                        )
+                    )
+            )
+        }
+
+        // Floating Picture-in-Picture self-preview when remote video occupies full screen
+        if (showRemoteVideo && showLocalVideo) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                shadowElevation = 10.dp,
+                color = Color.Black,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 18.dp, end = 16.dp)
+                    .size(width = 112.dp, height = 156.dp)
+                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(18.dp)),
+            ) {
+                WebRtcVideoSurface(
+                    track = call.localVideoTrack,
+                    eglContext = eglContext,
+                    mirror = call.isFrontCamera,
+                    isOverlay = true,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(18.dp)),
+                )
+            }
+        }
+
         Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = if (showRemoteVideo) Alignment.Start else Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    text = if (isVideo) strings.videoCall else strings.voiceCall,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = Color.White.copy(alpha = 0.8f),
-                )
-                Spacer(Modifier.height(20.dp))
-                UserAvatar(
-                    name = call.peer.displayName,
-                    photoUrl = call.peer.avatarUrl,
-                    size = 112.dp,
-                )
-                Spacer(Modifier.height(18.dp))
+            Column(
+                horizontalAlignment = if (showRemoteVideo) Alignment.Start else Alignment.CenterHorizontally,
+                modifier = if (showRemoteVideo) Modifier.padding(end = 128.dp) else Modifier.fillMaxWidth(),
+            ) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = if (isVideo) strings.videoCall else strings.voiceCall,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.92f),
+                    )
+                    if (badgeText != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = badgeColor.copy(alpha = 0.9f),
+                        ) {
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (!showRemoteVideo) {
+                    Spacer(Modifier.height(20.dp))
+                    UserAvatar(
+                        name = call.peer.displayName,
+                        photoUrl = call.peer.avatarUrl,
+                        size = if (showLocalVideo) 72.dp else 112.dp,
+                        modifier = if (showLocalVideo) {
+                            Modifier.border(2.dp, Color.White.copy(alpha = 0.8f), CircleShape)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    Spacer(Modifier.height(14.dp))
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                }
+
                 Text(
                     text = call.peer.displayName,
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                    style = if (showRemoteVideo) {
+                        MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    } else {
+                        MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
+                    },
                     color = Color.White,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = when {
-                        call.isAccepted -> "${strings.callAccepted} • $mm:$ss"
-                        call.isIncoming -> strings.incomingCall
-                        else -> strings.calling
-                    },
+                    text = statusText,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.88f),
+                    color = Color.White.copy(alpha = 0.9f),
                 )
 
-                Spacer(Modifier.height(20.dp))
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.14f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.Top,
+                if (isVideo && permissionsResolved && !hasCameraPermission) {
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = { permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color(0xFF0A2463),
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.testTag("grant_camera_permission_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.size(8.dp))
+                        Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Allow Camera")
+                    }
+                }
+
+                val err = call.mediaError
+                if (!err.isNullOrBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = FriendRoseDanger.copy(alpha = 0.85f),
+                    ) {
                         Text(
-                            text = buildString {
-                                append(strings.callSignalingNotice)
-                                append("\nICE: Google STUN")
-                                if (SupabaseConfig.isTurnConfigured) append(" + Custom TURN") else append(" (TURN not configured)")
-                            },
+                            text = err,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.92f),
-                            textAlign = TextAlign.Start,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
                 }
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -173,28 +351,37 @@ fun CallOverlayScreen(
                     CallControlButton(
                         icon = if (call.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                         label = if (call.isMuted) strings.unmute else strings.mute,
-                        containerColor = if (call.isMuted) Color.White else Color.White.copy(alpha = 0.2f),
+                        containerColor = if (call.isMuted) Color.White else Color.White.copy(alpha = 0.22f),
                         iconColor = if (call.isMuted) Color(0xFF0A2463) else Color.White,
+                        testTag = "call_mute_button",
                         onClick = onToggleMute,
                     )
                     if (isVideo) {
                         CallControlButton(
                             icon = if (call.isCameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
                             label = if (call.isCameraOn) strings.cameraOn else strings.cameraOff,
-                            containerColor = if (!call.isCameraOn) Color.White else Color.White.copy(alpha = 0.2f),
+                            containerColor = if (!call.isCameraOn) Color.White else Color.White.copy(alpha = 0.22f),
                             iconColor = if (!call.isCameraOn) Color(0xFF0A2463) else Color.White,
-                            onClick = onToggleCamera,
+                            testTag = "call_camera_toggle_button",
+                            onClick = {
+                                if (!hasCameraPermission) {
+                                    permLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                                } else {
+                                    onToggleCamera()
+                                }
+                            },
                         )
                         CallControlButton(
                             icon = Icons.Rounded.Cameraswitch,
                             label = strings.switchCamera,
-                            containerColor = Color.White.copy(alpha = 0.2f),
+                            containerColor = Color.White.copy(alpha = 0.22f),
                             iconColor = Color.White,
+                            testTag = "call_switch_camera_button",
                             onClick = onSwitchCamera,
                         )
                     }
                 }
-                Spacer(Modifier.height(26.dp))
+                Spacer(Modifier.height(24.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                     if (call.isIncoming && !call.isAccepted) {
                         CallControlButton(
@@ -203,6 +390,7 @@ fun CallOverlayScreen(
                             containerColor = FriendEmeraldOnline,
                             iconColor = Color.White,
                             size = 64.dp,
+                            testTag = "call_accept_button",
                             onClick = onAccept,
                         )
                     }
@@ -212,6 +400,7 @@ fun CallOverlayScreen(
                         containerColor = FriendRoseDanger,
                         iconColor = Color.White,
                         size = 64.dp,
+                        testTag = "call_end_button",
                         onClick = { if (call.isIncoming && !call.isAccepted) onReject() else onEnd() },
                     )
                 }
@@ -221,12 +410,73 @@ fun CallOverlayScreen(
 }
 
 @Composable
+private fun WebRtcVideoSurface(
+    track: VideoTrack?,
+    eglContext: EglBase.Context,
+    mirror: Boolean,
+    isOverlay: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val renderer = remember(eglContext, isOverlay) {
+        SurfaceViewRenderer(context)
+    }
+
+    DisposableEffect(renderer, eglContext) {
+        try {
+            renderer.init(eglContext, null)
+            renderer.setEnableHardwareScaler(true)
+            renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+            renderer.setZOrderMediaOverlay(isOverlay)
+            renderer.setMirror(mirror)
+        } catch (e: Exception) {
+            Log.e("WebRtcVideoSurface", "Failed to initialize SurfaceViewRenderer", e)
+        }
+        onDispose {
+            try {
+                renderer.release()
+            } catch (e: Exception) {
+                Log.w("WebRtcVideoSurface", "Failed to release SurfaceViewRenderer", e)
+            }
+        }
+    }
+
+    LaunchedEffect(renderer, mirror) {
+        try {
+            renderer.setMirror(mirror)
+        } catch (_: Exception) {
+        }
+    }
+
+    DisposableEffect(renderer, track) {
+        try {
+            track?.addSink(renderer)
+        } catch (e: Exception) {
+            Log.w("WebRtcVideoSurface", "Failed to attach video track sink", e)
+        }
+        onDispose {
+            try {
+                track?.removeSink(renderer)
+            } catch (e: Exception) {
+                Log.w("WebRtcVideoSurface", "Failed to remove video track sink", e)
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { renderer },
+        modifier = modifier,
+    )
+}
+
+@Composable
 private fun CallControlButton(
     icon: ImageVector,
     label: String,
     containerColor: Color,
     iconColor: Color,
-    size: androidx.compose.ui.unit.Dp = 56.dp,
+    size: Dp = 56.dp,
+    testTag: String,
     onClick: () -> Unit,
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -234,13 +484,15 @@ private fun CallControlButton(
             onClick = onClick,
             shape = CircleShape,
             color = containerColor,
-            modifier = Modifier.size(size),
+            modifier = Modifier
+                .size(size)
+                .testTag(testTag),
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(icon, contentDescription = label, tint = iconColor)
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.88f))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.9f))
     }
 }

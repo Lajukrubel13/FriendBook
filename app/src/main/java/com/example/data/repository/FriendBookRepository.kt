@@ -5,15 +5,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
-import com.example.config.SupabaseConfig
 import com.example.data.local.SessionPreferences
 import com.example.data.media.MediaHelper
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppNotification
-import com.example.data.model.AppPreferences
 import com.example.data.model.AppThemeMode
-import com.example.data.model.AuthResult
-import com.example.data.model.AuthSession
 import com.example.data.model.BlockedUser
 import com.example.data.model.CallRecord
 import com.example.data.model.ChatMessage
@@ -21,500 +17,206 @@ import com.example.data.model.ConnectionCheckResult
 import com.example.data.model.Conversation
 import com.example.data.model.ConversationMember
 import com.example.data.model.FriendRequest
-import com.example.data.model.RealtimeEvent
+import com.example.data.model.Friendship
+import com.example.data.model.IceCandidateDoc
 import com.example.data.model.UserProfile
-import com.example.data.remote.SupabaseAuthClient
-import com.example.data.remote.SupabaseRealtimeClient
-import com.example.data.remote.SupabaseRestClient
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
-import org.json.JSONObject
+import com.example.data.remote.OperationType
+import com.example.data.remote.handleFirestoreError
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
 import java.io.File
-import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 
-class FriendBookRepository(private val context: Context) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .addInterceptor(HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
-        })
-        .build()
-
+class FriendBookRepository(
+    private val context: Context,
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
+) {
     val preferences = SessionPreferences(context)
     val mediaHelper = MediaHelper(context)
-    private val authClient = SupabaseAuthClient(httpClient)
-    private val restClient = SupabaseRestClient(httpClient)
-    private val realtimeClient = SupabaseRealtimeClient(httpClient)
-
-    val realtimeEvents: SharedFlow<RealtimeEvent> = realtimeClient.events
-
-    private val _session = MutableStateFlow<AuthSession?>(null)
-    val session: StateFlow<AuthSession?> = _session.asStateFlow()
-
-    private val _currentProfile = MutableStateFlow<UserProfile?>(null)
-    val currentProfile: StateFlow<UserProfile?> = _currentProfile.asStateFlow()
-
-    private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
-    val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
-
-    private val _messagesByConversation = MutableStateFlow<Map<String, List<ChatMessage>>>(emptyMap())
-    val messagesByConversation: StateFlow<Map<String, List<ChatMessage>>> = _messagesByConversation.asStateFlow()
-
-    private val _friends = MutableStateFlow<List<UserProfile>>(emptyList())
-    val friends: StateFlow<List<UserProfile>> = _friends.asStateFlow()
-
-    private val _incomingRequests = MutableStateFlow<List<FriendRequest>>(emptyList())
-    val incomingRequests: StateFlow<List<FriendRequest>> = _incomingRequests.asStateFlow()
-
-    private val _sentRequests = MutableStateFlow<List<FriendRequest>>(emptyList())
-    val sentRequests: StateFlow<List<FriendRequest>> = _sentRequests.asStateFlow()
-
-    private val _blockedUsers = MutableStateFlow<List<BlockedUser>>(emptyList())
-    val blockedUsers: StateFlow<List<BlockedUser>> = _blockedUsers.asStateFlow()
-
-    private val _notifications = MutableStateFlow<List<AppNotification>>(emptyList())
-    val notifications: StateFlow<List<AppNotification>> = _notifications.asStateFlow()
-
-    private val _callHistory = MutableStateFlow<List<CallRecord>>(emptyList())
-    val callHistory: StateFlow<List<CallRecord>> = _callHistory.asStateFlow()
-
-    private val _isOnlineNetwork = MutableStateFlow(checkNetworkAvailable())
-    val isOnlineNetwork: StateFlow<Boolean> = _isOnlineNetwork.asStateFlow()
-
-    private val _isRealtimeConnected = MutableStateFlow(false)
-    val isRealtimeConnected: StateFlow<Boolean> = _isRealtimeConnected.asStateFlow()
-
-    private val _sessionInitialized = MutableStateFlow(false)
-    val sessionInitialized: StateFlow<Boolean> = _sessionInitialized.asStateFlow()
 
     init {
         mediaHelper.ensureNotificationChannels()
-        observeNetworkConnectivity()
-        observeRealtimeEvents()
-        scope.launch { restoreSession() }
     }
 
-    private fun checkNetworkAvailable(): Boolean {
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+
+    private fun isNetworkAvailable(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val network = cm.activeNetwork ?: return false
+        val network: Network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    private fun observeNetworkConnectivity() {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+    fun checkConnectivity(): Boolean = isNetworkAvailable()
+
+    private fun <T> Flow<T>.logAndRethrow(op: OperationType, path: String, expectedUid: String): Flow<T> =
+        this.catch { error ->
+            val fsError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsError == null && error is CancellationException) throw error
+            val ex = fsError ?: (error as? Exception)
+            if (ex != null && auth.currentUser?.uid == expectedUid) {
+                handleFirestoreError(ex, op, path)
+            }
+            throw error
+        }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun Map<String, Any?>.cleanMap(): Map<String, Any> =
+        this.filterValues { it != null } as Map<String, Any>
+
+    private fun canonicalPairId(a: String, b: String): String =
+        if (a < b) "${a}_${b}" else "${b}_${a}"
+
+    // -------------------------------------------------------------------------
+    // PROFILE BOOTSTRAP & OBSERVATION
+    // -------------------------------------------------------------------------
+    suspend fun ensureMyProfileExists(
+        preferredFullName: String? = null,
+        preferredUsername: String? = null,
+    ): Result<UserProfile> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val path = "profiles/$uid"
+        return try {
+            val docRef = db.collection("profiles").document(uid)
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                val existing = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                val updates = mutableMapOf<String, Any>(
+                    "online" to true,
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                docRef.update(updates).await()
+                Result.success(existing ?: UserProfile(id = uid, userId = uid))
+            } else {
+                val user = auth.currentUser
+                val rawName = preferredFullName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: user?.displayName?.takeIf { it.isNotBlank() }
+                    ?: "FriendBook User"
+                val baseUsername = (preferredUsername?.trim()?.takeIf { it.isNotBlank() }
+                    ?: user?.email?.substringBefore("@")
+                    ?: rawName)
+                    .lowercase()
+                    .replace(Regex("[^a-z0-9._]"), "")
+                    .ifBlank { "user${uid.take(6).lowercase()}" }
+                    .take(28)
+                val code = "FB-${uid.take(8).uppercase()}"
+                val payload = mapOf(
+                    "userId" to uid,
+                    "uniqueCode" to code,
+                    "fullName" to rawName.take(100),
+                    "username" to baseUsername,
+                    "searchKey" to "$rawName $baseUsername $code".lowercase().take(200),
+                    "avatarUrl" to user?.photoUrl?.toString()?.take(1000),
+                    "bio" to "",
+                    "online" to true,
+                    "lastSeen" to FieldValue.serverTimestamp(),
+                    "showOnlineStatus" to true,
+                    "showLastSeen" to true,
+                    "allowFriendRequests" to true,
+                    "preferredLanguage" to "en",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ).cleanMap()
+                docRef.set(payload).await()
+                val created = docRef.get().await()
+                    .toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: UserProfile(id = uid, userId = uid, uniqueCode = code, fullName = rawName, username = baseUsername)
+                Result.success(created)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMyProfile(userId: String): Flow<UserProfile?> = flow {
+        val path = "profiles/$userId"
+        emitAll(
+            db.collection("profiles").document(userId)
+                .snapshots()
+                .map { snap -> snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .logAndRethrow(OperationType.GET, path, userId)
+        )
+    }
+
+    suspend fun setPresence(online: Boolean) {
+        val uid = auth.currentUser?.uid ?: return
+        val path = "profiles/$uid"
         try {
-            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    _isOnlineNetwork.value = true
-                    val active = _session.value
-                    if (active != null && SupabaseConfig.isSupabaseConfigured) {
-                        realtimeClient.connect(active.accessToken, active.user.id)
-                    }
-                }
-
-                override fun onLost(network: Network) {
-                    _isOnlineNetwork.value = false
-                }
-            })
-        } catch (_: Exception) {
+            db.collection("profiles").document(uid)
+                .update(mapOf("online" to online, "lastSeen" to FieldValue.serverTimestamp(), "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
         }
     }
 
-    private fun observeRealtimeEvents() {
-        scope.launch {
-            realtimeClient.events.collect { event ->
-                when (event) {
-                    is RealtimeEvent.ConnectionState -> _isRealtimeConnected.value = event.connected
-                    is RealtimeEvent.MessageChanged -> {
-                        loadMessages(event.conversationId)
-                        refreshConversations()
-                    }
-                    is RealtimeEvent.FriendRequestsChanged -> refreshFriendsAndRequests()
-                    is RealtimeEvent.NotificationInserted -> {
-                        if (event.userId == _session.value?.user?.id) {
-                            refreshNotifications()
-                            val latest = _notifications.value.firstOrNull()
-                            if (latest != null && !latest.isRead) {
-                                mediaHelper.showLocalNotification(
-                                    title = latest.title,
-                                    body = latest.body,
-                                    isSocialOrCall = latest.type != "message",
-                                )
-                            }
-                        }
-                    }
-                    is RealtimeEvent.CallChanged -> refreshCallHistory()
-                    is RealtimeEvent.ProfilePresenceChanged -> {
-                        refreshFriendsAndRequests()
-                        refreshConversations()
-                    }
-                    else -> Unit
-                }
+    suspend fun fetchProfilesByIds(userIds: List<String>): Map<String, UserProfile> {
+        val result = mutableMapOf<String, UserProfile>()
+        for (uid in userIds.distinct()) {
+            if (uid.isBlank()) continue
+            try {
+                val snap = db.collection("profiles").document(uid).get().await()
+                snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.let { result[uid] = it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.GET, "profiles/$uid")
             }
         }
-    }
-
-    private suspend fun restoreSession() {
-        try {
-            if (!SupabaseConfig.isSupabaseConfigured) {
-                _sessionInitialized.value = true
-                return
-            }
-            val saved = preferences.loadSession()
-            if (saved != null) {
-                val nowSec = System.currentTimeMillis() / 1000L
-                val validSession = if (saved.expiresAtEpochSeconds <= nowSec + 60L) {
-                    authClient.refreshSession(saved.refreshToken).getOrNull()
-                } else {
-                    saved
-                }
-                if (validSession != null) {
-                    applyAuthenticatedSession(validSession)
-                } else {
-                    preferences.clearSession()
-                }
-            }
-        } finally {
-            _sessionInitialized.value = true
-        }
-    }
-
-    private suspend fun ensureFreshToken(): String? {
-        val current = _session.value ?: return null
-        val nowSec = System.currentTimeMillis() / 1000L
-        return if (current.expiresAtEpochSeconds <= nowSec + 60L) {
-            authClient.refreshSession(current.refreshToken).fold(
-                onSuccess = { refreshed ->
-                    _session.value = refreshed
-                    preferences.saveSession(refreshed)
-                    realtimeClient.updateAccessToken(refreshed.accessToken)
-                    refreshed.accessToken
-                },
-                onFailure = { null },
-            )
-        } else {
-            current.accessToken
-        }
-    }
-
-    private suspend fun applyAuthenticatedSession(session: AuthSession) {
-        _session.value = session
-        preferences.saveSession(session)
-        realtimeClient.connect(session.accessToken, session.user.id)
-        restClient.updatePresence(session.accessToken, session.user.id, true)
-        refreshAllData()
-    }
-
-    suspend fun testSupabaseConnection(): ConnectionCheckResult = restClient.testConnection()
-
-    suspend fun signUp(
-        email: String,
-        password: String,
-        fullName: String,
-        username: String,
-    ): AuthResult {
-        val result = authClient.signUpWithEmail(email, password, fullName, username)
-        if (result is AuthResult.Authenticated) {
-            applyAuthenticatedSession(result.session)
-        }
         return result
-    }
-
-    suspend fun signIn(email: String, password: String): AuthResult {
-        val result = authClient.signInWithEmail(email, password)
-        if (result is AuthResult.Authenticated) {
-            applyAuthenticatedSession(result.session)
-        }
-        return result
-    }
-
-    suspend fun signInWithGoogleIdToken(idToken: String): AuthResult {
-        val result = authClient.signInWithGoogleIdToken(idToken)
-        if (result is AuthResult.Authenticated) {
-            applyAuthenticatedSession(result.session)
-        }
-        return result
-    }
-
-    suspend fun sendPasswordReset(email: String): Result<Unit> = authClient.sendPasswordReset(email)
-
-    suspend fun resendVerification(email: String): Result<Unit> = authClient.resendVerificationEmail(email)
-
-    suspend fun signOut() {
-        val current = _session.value
-        if (current != null) {
-            restClient.updatePresence(current.accessToken, current.user.id, false)
-            authClient.signOut(current.accessToken)
-        }
-        realtimeClient.disconnect()
-        preferences.clearSession()
-        _session.value = null
-        _currentProfile.value = null
-        _conversations.value = emptyList()
-        _messagesByConversation.value = emptyMap()
-        _friends.value = emptyList()
-        _incomingRequests.value = emptyList()
-        _sentRequests.value = emptyList()
-        _blockedUsers.value = emptyList()
-        _notifications.value = emptyList()
-        _callHistory.value = emptyList()
-    }
-
-    suspend fun deleteAccount(): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not authenticated"))
-        return restClient.deleteMyAccount(token).onSuccess {
-            signOut()
-        }
-    }
-
-    suspend fun refreshAllData() {
-        refreshMyProfile()
-        refreshConversations()
-        refreshFriendsAndRequests()
-        refreshBlockedUsers()
-        refreshNotifications()
-        refreshCallHistory()
-    }
-
-    suspend fun refreshMyProfile() {
-        val token = ensureFreshToken() ?: return
-        val uid = _session.value?.user?.id ?: return
-        restClient.fetchProfile(token, uid).onSuccess { _currentProfile.value = it }
-    }
-
-    suspend fun refreshConversations() {
-        val token = ensureFreshToken() ?: return
-        val uid = _session.value?.user?.id ?: return
-        restClient.fetchConversations(token, uid).onSuccess { _conversations.value = it }
-    }
-
-    suspend fun refreshFriendsAndRequests() {
-        val token = ensureFreshToken() ?: return
-        val uid = _session.value?.user?.id ?: return
-        restClient.fetchFriends(token, uid).onSuccess { _friends.value = it }
-        restClient.fetchFriendRequests(token, uid).onSuccess { (incoming, sent) ->
-            _incomingRequests.value = incoming
-            _sentRequests.value = sent
-        }
-    }
-
-    suspend fun refreshBlockedUsers() {
-        val token = ensureFreshToken() ?: return
-        val uid = _session.value?.user?.id ?: return
-        restClient.fetchBlockedUsers(token, uid).onSuccess { _blockedUsers.value = it }
-    }
-
-    suspend fun refreshNotifications() {
-        val token = ensureFreshToken() ?: return
-        val uid = _session.value?.user?.id ?: return
-        restClient.fetchNotifications(token, uid).onSuccess { _notifications.value = it }
-    }
-
-    suspend fun refreshCallHistory() {
-        val token = ensureFreshToken() ?: return
-        val uid = _session.value?.user?.id ?: return
-        restClient.fetchCallHistory(token, uid).onSuccess { _callHistory.value = it }
     }
 
     suspend fun searchUsers(query: String): Result<List<UserProfile>> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.searchUsers(token, query, uid)
-    }
-
-    suspend fun sendFriendRequest(targetUserId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.sendFriendRequest(token, uid, targetUserId).onSuccess { refreshFriendsAndRequests() }
-    }
-
-    suspend fun acceptFriendRequest(requestId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.acceptFriendRequest(token, requestId).onSuccess { refreshFriendsAndRequests() }
-    }
-
-    suspend fun rejectFriendRequest(requestId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.updateFriendRequestStatus(token, requestId, "rejected")
-            .onSuccess { refreshFriendsAndRequests() }
-    }
-
-    suspend fun cancelFriendRequest(requestId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.updateFriendRequestStatus(token, requestId, "cancelled")
-            .onSuccess { refreshFriendsAndRequests() }
-    }
-
-    suspend fun removeFriend(friendId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.removeFriend(token, uid, friendId).onSuccess { refreshFriendsAndRequests() }
-    }
-
-    suspend fun blockUser(targetUserId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.blockUser(token, uid, targetUserId).onSuccess {
-            refreshBlockedUsers()
-            refreshFriendsAndRequests()
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val clean = query.trim().trimStart('@').trim().lowercase()
+        if (clean.length < 2) return Result.success(emptyList())
+        return try {
+            val snap = db.collection("profiles")
+                .whereEqualTo("allowFriendRequests", true)
+                .limit(200)
+                .get()
+                .await()
+            val matches = snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { it.effectiveId != uid }
+                .filter {
+                    val normUsername = it.username.trim().trimStart('@')
+                    it.fullName.contains(clean, ignoreCase = true) ||
+                        normUsername.contains(clean, ignoreCase = true) ||
+                        it.uniqueCode.contains(clean, ignoreCase = true) ||
+                        it.searchKey.contains(clean)
+                }
+            Result.success(matches)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "profiles")
+            Result.failure(e)
         }
-    }
-
-    suspend fun unblockUser(targetUserId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.unblockUser(token, uid, targetUserId).onSuccess { refreshBlockedUsers() }
-    }
-
-    suspend fun reportUser(targetUserId: String, reason: String, details: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.reportUser(token, uid, targetUserId, reason, details)
-    }
-
-    suspend fun openDirectConversation(otherUserId: String): Result<String> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.getOrCreateDirectConversation(token, otherUserId).onSuccess {
-            refreshConversations()
-            loadMessages(it)
-        }
-    }
-
-    suspend fun createGroup(name: String, photoUri: Uri?, memberIds: List<String>): Result<Conversation> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        var photoUrl: String? = null
-        if (photoUri != null) {
-            val file = mediaHelper.readPickedFile(photoUri).getOrNull()
-            if (file != null) {
-                val path = "$uid/groups/${UUID.randomUUID()}.jpg"
-                photoUrl = restClient.uploadFileToStorage(token, "avatars", path, file.bytes, file.mimeType).getOrNull()
-            }
-        }
-        return restClient.createGroupConversation(token, uid, name, photoUrl, memberIds)
-            .onSuccess { refreshConversations() }
-    }
-
-    suspend fun fetchGroupMembers(conversationId: String): Result<List<ConversationMember>> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.fetchConversationMembers(token, conversationId)
-    }
-
-    suspend fun addGroupMember(conversationId: String, userId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.addGroupMember(token, conversationId, userId)
-    }
-
-    suspend fun removeGroupMember(conversationId: String, userId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.removeGroupMember(token, conversationId, userId).onSuccess {
-            refreshConversations()
-        }
-    }
-
-    suspend fun loadMessages(conversationId: String): Result<List<ChatMessage>> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.fetchMessages(token, conversationId).onSuccess { list ->
-            val deduped = list.distinctBy { it.id }
-            _messagesByConversation.value = _messagesByConversation.value + (conversationId to deduped)
-            restClient.markConversationRead(token, conversationId, uid)
-            restClient.markMessagesSeen(token, conversationId, uid)
-        }
-    }
-
-    suspend fun sendTextMessage(
-        conversationId: String,
-        content: String,
-        replyToId: String? = null,
-    ): Result<ChatMessage> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.sendMessage(token, conversationId, uid, content, "text", replyToId)
-            .onSuccess { msg ->
-                appendUniqueMessage(conversationId, msg)
-                refreshConversations()
-            }
-    }
-
-    suspend fun sendAttachmentMessage(
-        conversationId: String,
-        uri: Uri,
-        messageType: String,
-        caption: String = "",
-    ): Result<ChatMessage> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        val file = mediaHelper.readPickedFile(uri).getOrElse { return Result.failure(it) }
-        val bucket = if (messageType == "document") "chat-documents" else "chat-media"
-        val safeName = file.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val path = "$conversationId/${UUID.randomUUID()}_$safeName"
-
-        restClient.uploadFileToStorage(token, bucket, path, file.bytes, file.mimeType)
-            .getOrElse { return Result.failure(it) }
-
-        val msg = restClient.sendMessage(
-            token,
-            conversationId,
-            uid,
-            caption.ifBlank { file.fileName },
-            messageType,
-        ).getOrElse { return Result.failure(it) }
-
-        restClient.addMessageAttachment(
-            token, msg.id, bucket, path, file.fileName, file.mimeType, file.sizeBytes
-        )
-        loadMessages(conversationId)
-        refreshConversations()
-        return Result.success(msg)
-    }
-
-    suspend fun sendVoiceNoteMessage(conversationId: String, file: File, durationMs: Int): Result<ChatMessage> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        val bytes = file.readBytes()
-        val path = "$conversationId/${UUID.randomUUID()}_voice.m4a"
-        restClient.uploadFileToStorage(token, "chat-media", path, bytes, "audio/mp4")
-            .getOrElse { return Result.failure(it) }
-        val seconds = (durationMs / 1000).coerceAtLeast(1)
-        val msg = restClient.sendMessage(token, conversationId, uid, "Voice message (${seconds}s)", "audio")
-            .getOrElse { return Result.failure(it) }
-        restClient.addMessageAttachment(
-            token, msg.id, "chat-media", path, file.name, "audio/mp4", bytes.size.toLong(), durationMs
-        )
-        loadMessages(conversationId)
-        refreshConversations()
-        return Result.success(msg)
-    }
-
-    suspend fun editMessage(conversationId: String, messageId: String, content: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.editMessage(token, messageId, content).onSuccess { loadMessages(conversationId) }
-    }
-
-    suspend fun deleteMessage(conversationId: String, messageId: String): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.softDeleteMessage(token, messageId).onSuccess { loadMessages(conversationId) }
-    }
-
-    fun sendTypingIndicator(conversationId: String, isTyping: Boolean) {
-        val uid = _session.value?.user?.id ?: return
-        realtimeClient.sendTypingStatus(conversationId, uid, isTyping)
     }
 
     suspend fun updateProfile(
@@ -524,83 +226,880 @@ class FriendBookRepository(private val context: Context) {
         showOnlineStatus: Boolean,
         showLastSeen: Boolean,
         allowFriendRequests: Boolean,
-    ): Result<UserProfile?> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        val updates = JSONObject().apply {
-            put("full_name", fullName.trim())
-            put("username", username.trim().lowercase())
-            put("bio", bio.trim())
-            put("show_online_status", showOnlineStatus)
-            put("show_last_seen", showLastSeen)
-            put("allow_friend_requests", allowFriendRequests)
-        }
-        return restClient.updateProfile(token, uid, updates).onSuccess { updated ->
-            if (updated != null) _currentProfile.value = updated
+    ): Result<Unit> {
+        var path = "profiles/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            path = "profiles/$uid"
+            val docRef = db.collection("profiles").document(uid)
+            val snap = docRef.get().await()
+            val code = snap.getString("uniqueCode").orEmpty()
+            val cleanName = fullName.trim().take(100)
+            val cleanUser = username.trim().lowercase().take(40).ifBlank { "user${uid.take(6)}" }
+            val payload = mapOf(
+                "fullName" to cleanName,
+                "username" to cleanUser,
+                "searchKey" to "$cleanName $cleanUser $code".lowercase().take(200),
+                "bio" to bio.trim().take(280),
+                "showOnlineStatus" to showOnlineStatus,
+                "showLastSeen" to showLastSeen,
+                "allowFriendRequests" to allowFriendRequests,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            docRef.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
         }
     }
 
-    suspend fun uploadProfilePhoto(uri: Uri): Result<String> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
+    suspend fun updateProfilePhotoUrl(photoUrl: String): Result<Unit> {
+        var path = "profiles/unauthenticated"
+        return try {
+            val uid = requireUserId()
+            path = "profiles/$uid"
+            db.collection("profiles").document(uid)
+                .update(mapOf("avatarUrl" to photoUrl.take(1000), "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun testFirestoreConnection(): ConnectionCheckResult {
+        val uid = auth.currentUser?.uid
+        return try {
+            if (uid == null) {
+                return ConnectionCheckResult(
+                    ok = false,
+                    message = "Sign in with Google to verify live Firestore read/write access.",
+                )
+            }
+            val snap = db.collection("profiles").document(uid).get().await()
+            ConnectionCheckResult(
+                ok = true,
+                statusCode = 200,
+                message = "Connected to Firebase Firestore (profile doc ${if (snap.exists()) "verified" else "ready"}).",
+            )
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "profiles/${uid ?: "none"}")
+            ConnectionCheckResult(ok = false, message = e.localizedMessage ?: "Firestore connection check failed.")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // FRIENDSHIPS, FRIEND REQUESTS, BLOCKED USERS, REPORTS
+    // -------------------------------------------------------------------------
+    fun observeFriendships(userId: String): Flow<List<Friendship>> = flow {
+        emitAll(
+            db.collection("friendships")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snap -> snap.toObjects(Friendship::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .logAndRethrow(OperationType.LIST, "friendships", userId)
+        )
+    }
+
+    fun observeFriendRequests(userId: String): Flow<List<FriendRequest>> = flow {
+        emitAll(
+            db.collection("friend_requests")
+                .whereArrayContains("participantUids", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(FriendRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { it.status == "pending" }
+                }
+                .logAndRethrow(OperationType.LIST, "friend_requests", userId)
+        )
+    }
+
+    fun observeBlockedUsers(userId: String): Flow<List<BlockedUser>> = flow {
+        val path = "users/$userId/blocked"
+        emitAll(
+            db.collection("users").document(userId).collection("blocked")
+                .snapshots()
+                .map { snap -> snap.toObjects(BlockedUser::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .logAndRethrow(OperationType.LIST, path, userId)
+        )
+    }
+
+    suspend fun sendFriendRequest(myProfile: UserProfile?, target: UserProfile): Result<Unit> {
+        var path = "friend_requests"
+        return try {
+            val uid = requireUserId()
+            val targetId = target.effectiveId
+            if (uid == targetId) return Result.failure(IllegalArgumentException("You cannot send a friend request to yourself."))
+            val reqId = canonicalPairId(uid, targetId)
+            path = "friend_requests/$reqId"
+            val payload = mapOf(
+                "senderId" to uid,
+                "receiverId" to targetId,
+                "participantUids" to listOf(uid, targetId).sorted(),
+                "senderName" to (myProfile?.displayName ?: "FriendBook User"),
+                "senderUsername" to (myProfile?.username.orEmpty()),
+                "senderAvatarUrl" to myProfile?.avatarUrl,
+                "receiverName" to target.displayName,
+                "receiverUsername" to target.username,
+                "receiverAvatarUrl" to target.avatarUrl,
+                "status" to "pending",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).cleanMap()
+            db.collection("friend_requests").document(reqId).set(payload).await()
+            createNotification(
+                recipientId = targetId,
+                type = "friend_request",
+                title = "New Friend Request",
+                body = "${myProfile?.displayName ?: "Someone"} sent you a friend request.",
+                referenceId = reqId,
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptFriendRequest(request: FriendRequest): Result<Unit> {
+        val path = "friend_requests/${request.id}"
+        return try {
+            val uid = requireUserId()
+            val pairId = canonicalPairId(request.senderId, request.receiverId)
+            val batch = db.batch()
+            batch.update(
+                db.collection("friend_requests").document(request.id),
+                mapOf("status" to "accepted", "updatedAt" to FieldValue.serverTimestamp()),
+            )
+            batch.set(
+                db.collection("friendships").document(pairId),
+                mapOf(
+                    "memberUids" to listOf(request.senderId, request.receiverId).sorted(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            batch.commit().await()
+            createNotification(
+                recipientId = if (request.senderId == uid) request.receiverId else request.senderId,
+                type = "friend_accepted",
+                title = "Friend Request Accepted",
+                body = "Your friend request was accepted on FriendBook.",
+                referenceId = pairId,
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFriendRequestStatus(requestId: String, status: String): Result<Unit> {
+        val path = "friend_requests/$requestId"
+        return try {
+            requireUserId()
+            db.collection("friend_requests").document(requestId)
+                .update(mapOf("status" to status, "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeFriend(friendId: String): Result<Unit> {
+        var path = "friendships"
+        return try {
+            val uid = requireUserId()
+            val pairId = canonicalPairId(uid, friendId)
+            path = "friendships/$pairId"
+            db.collection("friendships").document(pairId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun blockUser(target: UserProfile): Result<Unit> {
+        var path = "users/blocked"
+        return try {
+            val uid = requireUserId()
+            val targetId = target.effectiveId
+            path = "users/$uid/blocked/$targetId"
+            val payload = mapOf(
+                "blockerId" to uid,
+                "blockedId" to targetId,
+                "displayName" to target.displayName.take(120),
+                "username" to target.username.take(60),
+                "avatarUrl" to target.avatarUrl,
+                "createdAt" to FieldValue.serverTimestamp(),
+            ).cleanMap()
+            db.collection("users").document(uid).collection("blocked").document(targetId).set(payload).await()
+            removeFriend(targetId)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unblockUser(targetUserId: String): Result<Unit> {
+        var path = "users/blocked"
+        return try {
+            val uid = requireUserId()
+            path = "users/$uid/blocked/$targetUserId"
+            db.collection("users").document(uid).collection("blocked").document(targetUserId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reportUser(targetUserId: String, reason: String, details: String): Result<Unit> {
+        var path = "reports"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("reports").document()
+            path = ref.path
+            val payload = mapOf(
+                "reporterId" to uid,
+                "reportedUserId" to targetUserId,
+                "reason" to reason.trim().take(100),
+                "details" to details.trim().take(1000).takeIf { it.isNotBlank() },
+                "status" to "open",
+                "createdAt" to FieldValue.serverTimestamp(),
+            ).cleanMap()
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CONVERSATIONS, GROUPS, MESSAGES, TYPING
+    // -------------------------------------------------------------------------
+    fun observeConversations(userId: String): Flow<List<Conversation>> = flow {
+        emitAll(
+            db.collection("conversations")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.lastMessageAt ?: it.updatedAt ?: it.createdAt }
+                }
+                .logAndRethrow(OperationType.LIST, "conversations", userId)
+        )
+    }
+
+    suspend fun openDirectConversation(otherUserId: String): Result<String> {
+        var path = "conversations"
+        var op = OperationType.GET
+        return try {
+            val uid = requireUserId()
+            if (uid == otherUserId) {
+                return Result.failure(IllegalArgumentException("You cannot start a direct chat with yourself."))
+            }
+            val convId = "direct_${canonicalPairId(uid, otherUserId)}"
+            path = "conversations/$convId"
+            val docRef = db.collection("conversations").document(convId)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                op = OperationType.CREATE
+                val sorted = listOf(uid, otherUserId).sorted()
+                docRef.set(
+                    mapOf(
+                        "group" to false,
+                        "createdBy" to uid,
+                        "memberUids" to sorted,
+                        "adminUids" to sorted,
+                        "lastMessageText" to "",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(convId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, op, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createGroup(name: String, memberIds: List<String>): Result<Conversation> {
+        var path = "conversations"
+        return try {
+            val uid = requireUserId()
+            val cleanName = name.trim().take(120)
+            val members = (memberIds + uid).distinct().take(50)
+            val ref = db.collection("conversations").document()
+            path = ref.path
+            val payload = mapOf(
+                "group" to true,
+                "name" to cleanName,
+                "createdBy" to uid,
+                "memberUids" to members,
+                "adminUids" to listOf(uid),
+                "lastMessageText" to "Group created",
+                "lastMessageAt" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            ref.set(payload).await()
+            members.filter { it != uid }.forEach { memberUid ->
+                createNotification(
+                    recipientId = memberUid,
+                    type = "group_update",
+                    title = "Added to group",
+                    body = "You were added to $cleanName.",
+                    referenceId = ref.id,
+                )
+            }
+            Result.success(
+                Conversation(
+                    id = ref.id,
+                    group = true,
+                    name = cleanName,
+                    createdBy = uid,
+                    memberUids = members,
+                    adminUids = listOf(uid),
+                    lastMessageText = "Group created",
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchGroupMembers(conversation: Conversation): List<ConversationMember> {
+        val profiles = fetchProfilesByIds(conversation.memberUids)
+        return conversation.memberUids.map { uid ->
+            ConversationMember(
+                id = "${conversation.id}_$uid",
+                conversationId = conversation.id,
+                userId = uid,
+                role = if (uid in conversation.adminUids) "admin" else "member",
+                profile = profiles[uid],
+            )
+        }
+    }
+
+    suspend fun addGroupMember(conversation: Conversation, userId: String): Result<Unit> {
+        val path = "conversations/${conversation.id}"
+        return try {
+            requireUserId()
+            val updatedMembers = (conversation.memberUids + userId).distinct().take(50)
+            db.collection("conversations").document(conversation.id)
+                .update(mapOf("memberUids" to updatedMembers, "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeGroupMember(conversation: Conversation, userId: String): Result<Unit> {
+        val path = "conversations/${conversation.id}"
+        return try {
+            requireUserId()
+            val updatedMembers = conversation.memberUids.filter { it != userId }
+            db.collection("conversations").document(conversation.id)
+                .update(mapOf("memberUids" to updatedMembers, "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMessages(conversationId: String, userId: String): Flow<List<ChatMessage>> = flow {
+        val path = "conversations/$conversationId/messages"
+        emitAll(
+            db.collection("conversations").document(conversationId).collection("messages")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .logAndRethrow(OperationType.LIST, path, userId)
+        )
+    }
+
+    fun observeTyping(conversationId: String, userId: String): Flow<Set<String>> = flow {
+        val path = "conversations/$conversationId/typing"
+        emitAll(
+            db.collection("conversations").document(conversationId).collection("typing")
+                .whereArrayContains("memberUids", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.documents.mapNotNull { doc ->
+                        val uid = doc.getString("userId")
+                        val typing = doc.getBoolean("typing") == true
+                        if (typing && uid != null && uid != userId) uid else null
+                    }.toSet()
+                }
+                .logAndRethrow(OperationType.LIST, path, userId)
+        )
+    }
+
+    suspend fun setTypingStatus(conversation: Conversation, isTyping: Boolean) {
+        val uid = auth.currentUser?.uid ?: return
+        val path = "conversations/${conversation.id}/typing/$uid"
+        try {
+            db.collection("conversations").document(conversation.id)
+                .collection("typing").document(uid)
+                .set(
+                    mapOf(
+                        "conversationId" to conversation.id,
+                        "userId" to uid,
+                        "typing" to isTyping,
+                        "memberUids" to conversation.memberUids,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+        }
+    }
+
+    suspend fun sendMessage(
+        conversation: Conversation,
+        content: String,
+        messageType: String = "text",
+        replyToId: String? = null,
+        attachmentName: String? = null,
+        attachmentMime: String? = null,
+        attachmentSizeBytes: Long? = null,
+        attachmentDurationMs: Long? = null,
+    ): Result<Unit> {
+        var path = "conversations/${conversation.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val msgRef = db.collection("conversations").document(conversation.id).collection("messages").document()
+            path = msgRef.path
+            val batch = db.batch()
+            val payload = mapOf(
+                "conversationId" to conversation.id,
+                "senderId" to uid,
+                "memberUids" to conversation.memberUids,
+                "content" to content.trim().take(4000),
+                "messageType" to messageType,
+                "replyToId" to replyToId?.takeIf { it.isNotBlank() },
+                "status" to "sent",
+                "deleted" to false,
+                "attachmentName" to attachmentName?.take(255),
+                "attachmentMime" to attachmentMime?.take(120),
+                "attachmentSizeBytes" to attachmentSizeBytes,
+                "attachmentDurationMs" to attachmentDurationMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).cleanMap()
+            batch.set(msgRef, payload)
+            val preview = when (messageType) {
+                "image" -> "Photo"
+                "video" -> "Video"
+                "audio" -> "Voice message"
+                "document" -> "Document"
+                else -> content.trim().take(120)
+            }
+            batch.update(
+                db.collection("conversations").document(conversation.id),
+                mapOf(
+                    "lastMessageText" to preview,
+                    "lastMessageAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            batch.commit().await()
+            conversation.memberUids.filter { it != uid }.forEach { peerUid ->
+                createNotification(
+                    recipientId = peerUid,
+                    type = "message",
+                    title = if (conversation.group) conversation.displayTitle() else "New Message",
+                    body = preview,
+                    referenceId = conversation.id,
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendAttachmentMetadata(conversation: Conversation, uri: Uri, type: String): Result<Unit> {
         val file = mediaHelper.readPickedFile(uri).getOrElse { return Result.failure(it) }
-        val ext = when {
-            file.mimeType.contains("png") -> "png"
-            file.mimeType.contains("webp") -> "webp"
-            else -> "jpg"
+        return sendMessage(
+            conversation = conversation,
+            content = file.fileName,
+            messageType = type,
+            attachmentName = file.fileName,
+            attachmentMime = file.mimeType,
+            attachmentSizeBytes = file.sizeBytes,
+        )
+    }
+
+    suspend fun sendVoiceNoteMetadata(conversation: Conversation, file: File, durationMs: Int): Result<Unit> {
+        val seconds = (durationMs / 1000).coerceAtLeast(1)
+        return sendMessage(
+            conversation = conversation,
+            content = "Voice message (${seconds}s)",
+            messageType = "audio",
+            attachmentName = file.name,
+            attachmentMime = "audio/mp4",
+            attachmentSizeBytes = file.length(),
+            attachmentDurationMs = durationMs.toLong(),
+        )
+    }
+
+    suspend fun editMessage(conversationId: String, messageId: String, newContent: String): Result<Unit> {
+        val path = "conversations/$conversationId/messages/$messageId"
+        return try {
+            requireUserId()
+            db.collection("conversations").document(conversationId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "content" to newContent.trim().take(4000),
+                        "editedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
         }
-        val path = "$uid/avatar_${System.currentTimeMillis()}.$ext"
-        val publicUrl = restClient.uploadFileToStorage(token, "avatars", path, file.bytes, file.mimeType)
-            .getOrElse { return Result.failure(it) }
-        val updates = JSONObject().put("avatar_url", publicUrl)
-        restClient.updateProfile(token, uid, updates).onSuccess { updated ->
-            if (updated != null) _currentProfile.value = updated
+    }
+
+    suspend fun softDeleteMessage(conversationId: String, messageId: String): Result<Unit> {
+        val path = "conversations/$conversationId/messages/$messageId"
+        return try {
+            requireUserId()
+            db.collection("conversations").document(conversationId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "content" to "",
+                        "deleted" to true,
+                        "deletedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
         }
-        return Result.success(publicUrl)
     }
 
-    suspend fun markNotificationRead(id: String) {
-        val token = ensureFreshToken() ?: return
-        restClient.markNotificationRead(token, id).onSuccess { refreshNotifications() }
+    // -------------------------------------------------------------------------
+    // NOTIFICATIONS
+    // -------------------------------------------------------------------------
+    fun observeNotifications(userId: String): Flow<List<AppNotification>> = flow {
+        emitAll(
+            db.collection("notifications")
+                .whereEqualTo("userId", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .logAndRethrow(OperationType.LIST, "notifications", userId)
+        )
     }
 
-    suspend fun markAllNotificationsRead() {
-        val token = ensureFreshToken() ?: return
-        val uid = _session.value?.user?.id ?: return
-        restClient.markAllNotificationsRead(token, uid).onSuccess { refreshNotifications() }
+    suspend fun createNotification(
+        recipientId: String,
+        type: String,
+        title: String,
+        body: String,
+        referenceId: String?,
+    ): Result<Unit> {
+        var path = "notifications"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("notifications").document()
+            path = ref.path
+            val payload = mapOf(
+                "userId" to recipientId,
+                "actorId" to uid,
+                "type" to type,
+                "title" to title.take(140),
+                "body" to body.take(400),
+                "referenceId" to referenceId?.takeIf { it.isNotBlank() },
+                "read" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+            ).cleanMap()
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
-    suspend fun initiateCall(peer: UserProfile, conversationId: String?, callType: String): Result<CallRecord> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val uid = _session.value?.user?.id ?: return Result.failure(IllegalStateException("Not signed in"))
-        return restClient.createCallRecord(token, uid, peer.id, conversationId, callType).onSuccess { rec ->
-            restClient.createNotification(
-                token = token,
-                recipientId = peer.id,
-                actorId = uid,
+    suspend fun markNotificationRead(id: String): Result<Unit> {
+        val path = "notifications/$id"
+        return try {
+            requireUserId()
+            db.collection("notifications").document(id).update(mapOf("read" to true)).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markAllNotificationsRead(ids: List<String>): Result<Unit> {
+        if (ids.isEmpty()) return Result.success(Unit)
+        return try {
+            requireUserId()
+            val batch = db.batch()
+            ids.take(400).forEach { id ->
+                batch.update(db.collection("notifications").document(id), mapOf("read" to true))
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "notifications")
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // CALLS (Signaling & History)
+    // -------------------------------------------------------------------------
+    fun observeCalls(userId: String): Flow<List<CallRecord>> = flow {
+        emitAll(
+            db.collection("calls")
+                .whereArrayContains("participantUids", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(CallRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .logAndRethrow(OperationType.LIST, "calls", userId)
+        )
+    }
+
+    suspend fun initiateCall(myProfile: UserProfile?, peer: UserProfile, conversationId: String?, callType: String): Result<CallRecord> {
+        var path = "calls"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("calls").document()
+            path = ref.path
+            val peerId = peer.effectiveId
+            val payload = mapOf(
+                "conversationId" to conversationId?.takeIf { it.isNotBlank() },
+                "callerId" to uid,
+                "calleeId" to peerId,
+                "participantUids" to listOf(uid, peerId).sorted(),
+                "callerName" to (myProfile?.displayName ?: "FriendBook User"),
+                "calleeName" to peer.displayName,
+                "callerAvatarUrl" to myProfile?.avatarUrl,
+                "calleeAvatarUrl" to peer.avatarUrl,
+                "callType" to callType,
+                "status" to "ringing",
+                "durationSeconds" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).cleanMap()
+            ref.set(payload).await()
+            createNotification(
+                recipientId = peerId,
                 type = "incoming_call",
                 title = if (callType == "video") "Incoming Video Call" else "Incoming Voice Call",
-                body = "${_currentProfile.value?.displayName ?: "A friend"} is calling you.",
-                referenceId = rec.id,
+                body = "${myProfile?.displayName ?: "A friend"} is calling you.",
+                referenceId = ref.id,
             )
-            realtimeClient.sendWebRtcSignal(rec.id, "invite", callType)
-            refreshCallHistory()
-        }.map { it.copy(peerProfile = peer) }
+            Result.success(
+                CallRecord(
+                    id = ref.id,
+                    conversationId = conversationId,
+                    callerId = uid,
+                    calleeId = peerId,
+                    participantUids = listOf(uid, peerId).sorted(),
+                    callType = callType,
+                    status = "ringing",
+                    peerProfile = peer,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
     }
 
-    suspend fun updateCallState(
+    suspend fun updateCallState(callId: String, status: String, durationSeconds: Long = 0L): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "status" to status,
+                "durationSeconds" to durationSeconds,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (status == "accepted") updates["startedAt"] = FieldValue.serverTimestamp()
+            if (status in listOf("ended", "rejected", "missed")) updates["endedAt"] = FieldValue.serverTimestamp()
+            db.collection("calls").document(callId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveCallOffer(callId: String, offerSdp: String): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            requireUserId()
+            db.collection("calls").document(callId)
+                .update(
+                    mapOf(
+                        "offerSdp" to offerSdp.take(30000),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveCallAnswer(callId: String, answerSdp: String): Result<Unit> {
+        val path = "calls/$callId"
+        return try {
+            requireUserId()
+            db.collection("calls").document(callId)
+                .update(
+                    mapOf(
+                        "answerSdp" to answerSdp.take(30000),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addIceCandidate(
         callId: String,
-        status: String,
-        startedAt: String? = null,
-        durationSeconds: Int? = null,
+        participantUids: List<String>,
+        sdpMid: String?,
+        sdpMLineIndex: Int,
+        candidate: String,
     ): Result<Unit> {
-        val token = ensureFreshToken() ?: return Result.failure(IllegalStateException("Not signed in"))
-        val endedAt = if (status in listOf("ended", "rejected", "missed")) Instant.now().toString() else null
-        return restClient.updateCallStatus(token, callId, status, startedAt, endedAt, durationSeconds)
-            .onSuccess {
-                realtimeClient.sendWebRtcSignal(callId, "status", status)
-                refreshCallHistory()
-            }
+        var path = "calls/$callId/candidates"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("calls").document(callId).collection("candidates").document()
+            path = ref.path
+            val payload = mapOf(
+                "callId" to callId,
+                "senderId" to uid,
+                "participantUids" to participantUids,
+                "sdpMid" to sdpMid?.takeIf { it.isNotBlank() }?.take(64),
+                "sdpMLineIndex" to sdpMLineIndex.coerceIn(0, 32).toLong(),
+                "candidate" to candidate.take(2048),
+                "createdAt" to FieldValue.serverTimestamp(),
+            ).cleanMap()
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeIceCandidates(callId: String, userId: String): Flow<List<IceCandidateDoc>> = flow {
+        val path = "calls/$callId/candidates"
+        emitAll(
+            db.collection("calls").document(callId).collection("candidates")
+                .whereArrayContains("participantUids", userId)
+                .snapshots()
+                .map { snap -> snap.toObjects(IceCandidateDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .logAndRethrow(OperationType.LIST, path, userId)
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // ACCOUNT DELETION & PREFERENCES
+    // -------------------------------------------------------------------------
+    suspend fun deleteMyProfileAndAccount(): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            db.collection("profiles").document(uid).delete().await()
+            auth.currentUser?.delete()?.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "profiles/${auth.currentUser?.uid}")
+            Result.failure(e)
+        }
     }
 
     suspend fun setThemeMode(mode: AppThemeMode) = preferences.setThemeMode(mode)
@@ -611,11 +1110,4 @@ class FriendBookRepository(private val context: Context) {
         calls: Boolean? = null,
         groups: Boolean? = null,
     ) = preferences.updateNotificationPrefs(messages, friends, calls, groups)
-
-    private fun appendUniqueMessage(conversationId: String, msg: ChatMessage) {
-        val currentList = _messagesByConversation.value[conversationId].orEmpty()
-        if (currentList.none { it.id == msg.id }) {
-            _messagesByConversation.value = _messagesByConversation.value + (conversationId to (currentList + msg))
-        }
-    }
 }

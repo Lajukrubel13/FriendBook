@@ -65,7 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.config.SupabaseConfig
+import com.example.config.AppBackendConfig
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppPreferences
 import com.example.data.model.AppThemeMode
@@ -404,12 +404,12 @@ fun SettingsScreen(
             // Backend & WebRTC status
             item {
                 SettingsCard(icon = Icons.Rounded.Info, title = strings.backendStatusTitle) {
-                    StatusLine("Supabase Backend", SupabaseConfig.isSupabaseConfigured)
-                    StatusLine("Google Sign-In", SupabaseConfig.isGoogleSignInConfigured)
-                    StatusLine("Custom TURN Relay", SupabaseConfig.isTurnConfigured)
+                    StatusLine("Firebase Firestore", true)
+                    StatusLine("Google Sign-In", true)
+                    StatusLine("Custom TURN Relay", AppBackendConfig.isTurnConfigured)
                     Spacer(Modifier.height(6.dp))
                     BackendSetupBanner(
-                        isConfigured = SupabaseConfig.isSupabaseConfigured,
+                        isConfigured = false,
                         checking = checkingConnection,
                         checkResult = connectionCheck,
                         onTestConnection = onTestConnection,

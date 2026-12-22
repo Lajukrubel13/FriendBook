@@ -1,7 +1,11 @@
 package com.example.data.model
 
-import com.squareup.moshi.Json
-import com.squareup.moshi.JsonClass
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
 
 enum class AppThemeMode(val key: String) {
     SYSTEM("system"),
@@ -24,42 +28,37 @@ enum class AppLanguage(val code: String, val displayLabel: String) {
     }
 }
 
-@JsonClass(generateAdapter = true)
-data class AuthUser(
-    val id: String,
-    val email: String? = null,
-    @Json(name = "email_confirmed_at") val emailConfirmedAt: String? = null,
-    @Json(name = "user_metadata") val userMetadata: Map<String, Any>? = null,
-)
-
-@JsonClass(generateAdapter = true)
-data class AuthSession(
-    @Json(name = "access_token") val accessToken: String,
-    @Json(name = "refresh_token") val refreshToken: String,
-    @Json(name = "expires_in") val expiresIn: Long = 3600,
-    @Json(name = "expires_at") val expiresAtEpochSeconds: Long = 0,
-    val user: AuthUser,
-)
-
-@JsonClass(generateAdapter = true)
+@Keep
+@IgnoreExtraProperties
 data class UserProfile(
-    val id: String,
-    @Json(name = "unique_code") val uniqueCode: String = "",
-    @Json(name = "full_name") val fullName: String = "",
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val uniqueCode: String = "",
+    val fullName: String = "",
     val username: String = "",
-    @Json(name = "avatar_url") val avatarUrl: String? = null,
+    val searchKey: String = "",
+    val avatarUrl: String? = null,
     val bio: String = "",
-    @Json(name = "is_online") val isOnline: Boolean = false,
-    @Json(name = "last_seen") val lastSeen: String? = null,
-    @Json(name = "show_online_status") val showOnlineStatus: Boolean = true,
-    @Json(name = "show_last_seen") val showLastSeen: Boolean = true,
-    @Json(name = "allow_friend_requests") val allowFriendRequests: Boolean = true,
-    @Json(name = "fcm_token") val fcmToken: String? = null,
-    @Json(name = "preferred_language") val preferredLanguage: String = "en",
+    val online: Boolean = false,
+    @ServerTimestamp val lastSeen: Timestamp? = null,
+    val showOnlineStatus: Boolean = true,
+    val showLastSeen: Boolean = true,
+    val allowFriendRequests: Boolean = true,
+    val preferredLanguage: String = "en",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
+    @get:Exclude
+    val isOnline: Boolean get() = online
+
+    @get:Exclude
+    val effectiveId: String get() = userId.ifBlank { id }
+
+    @get:Exclude
     val displayName: String
         get() = fullName.ifBlank { username.ifBlank { "FriendBook User" } }
 
+    @get:Exclude
     val initials: String
         get() = displayName.trim()
             .split(" ")
@@ -69,118 +68,157 @@ data class UserProfile(
             .ifBlank { "FB" }
 }
 
-@JsonClass(generateAdapter = true)
+@Keep
+@IgnoreExtraProperties
 data class FriendRequest(
-    val id: String,
-    @Json(name = "sender_id") val senderId: String,
-    @Json(name = "receiver_id") val receiverId: String,
+    @DocumentId val id: String = "",
+    val senderId: String = "",
+    val receiverId: String = "",
+    val participantUids: List<String> = emptyList(),
+    val senderName: String = "",
+    val senderUsername: String = "",
+    val senderAvatarUrl: String? = null,
+    val receiverName: String = "",
+    val receiverUsername: String = "",
+    val receiverAvatarUrl: String? = null,
     val status: String = "pending",
-    @Json(name = "created_at") val createdAt: String? = null,
-    @Transient val otherProfile: UserProfile? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val otherProfile: UserProfile? = null,
 )
 
-@JsonClass(generateAdapter = true)
+@Keep
+@IgnoreExtraProperties
 data class Friendship(
-    val id: String,
-    @Json(name = "user_a") val userA: String,
-    @Json(name = "user_b") val userB: String,
-    @Json(name = "created_at") val createdAt: String? = null,
+    @DocumentId val id: String = "",
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
-@JsonClass(generateAdapter = true)
+@Keep
+@IgnoreExtraProperties
 data class Conversation(
-    val id: String,
-    @Json(name = "is_group") val isGroup: Boolean = false,
+    @DocumentId val id: String = "",
+    val group: Boolean = false,
     val name: String? = null,
-    @Json(name = "photo_url") val photoUrl: String? = null,
-    @Json(name = "created_by") val createdBy: String? = null,
-    @Json(name = "last_message_text") val lastMessageText: String? = null,
-    @Json(name = "last_message_at") val lastMessageAt: String? = null,
-    @Json(name = "created_at") val createdAt: String? = null,
-    @Transient val peerProfile: UserProfile? = null,
-    @Transient val unreadCount: Int = 0,
-    @Transient val memberCount: Int = 2,
+    val photoUrl: String? = null,
+    val createdBy: String = "",
+    val memberUids: List<String> = emptyList(),
+    val adminUids: List<String> = emptyList(),
+    val lastMessageText: String? = null,
+    @ServerTimestamp val lastMessageAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val peerProfile: UserProfile? = null,
+    @get:Exclude val unreadCount: Int = 0,
 ) {
+    @get:Exclude
+    val isGroup: Boolean get() = group
+
+    @get:Exclude
+    val memberCount: Int get() = memberUids.size
+
     fun displayTitle(fallbackGroup: String = "Group Chat"): String =
-        if (isGroup) name?.takeIf { it.isNotBlank() } ?: fallbackGroup
+        if (group) name?.takeIf { it.isNotBlank() } ?: fallbackGroup
         else peerProfile?.displayName ?: "Direct Chat"
 }
 
-@JsonClass(generateAdapter = true)
+@Keep
+@IgnoreExtraProperties
 data class ConversationMember(
-    val id: String,
-    @Json(name = "conversation_id") val conversationId: String,
-    @Json(name = "user_id") val userId: String,
+    val id: String = "",
+    val conversationId: String = "",
+    val userId: String = "",
     val role: String = "member",
-    @Json(name = "last_read_at") val lastReadAt: String? = null,
-    @Json(name = "is_muted") val isMuted: Boolean = false,
-    @Transient val profile: UserProfile? = null,
+    val profile: UserProfile? = null,
 )
 
-@JsonClass(generateAdapter = true)
+@Keep
+@IgnoreExtraProperties
 data class ChatMessage(
-    val id: String,
-    @Json(name = "conversation_id") val conversationId: String,
-    @Json(name = "sender_id") val senderId: String,
+    @DocumentId val id: String = "",
+    val conversationId: String = "",
+    val senderId: String = "",
+    val memberUids: List<String> = emptyList(),
     val content: String = "",
-    @Json(name = "message_type") val messageType: String = "text",
-    @Json(name = "reply_to_id") val replyToId: String? = null,
+    val messageType: String = "text",
+    val replyToId: String? = null,
     val status: String = "sent",
-    @Json(name = "edited_at") val editedAt: String? = null,
-    @Json(name = "deleted_at") val deletedAt: String? = null,
-    @Json(name = "created_at") val createdAt: String? = null,
-    @Transient val attachments: List<MessageAttachment> = emptyList(),
+    val deleted: Boolean = false,
+    val attachmentName: String? = null,
+    val attachmentMime: String? = null,
+    val attachmentSizeBytes: Long? = null,
+    val attachmentDurationMs: Long? = null,
+    @ServerTimestamp val editedAt: Timestamp? = null,
+    @ServerTimestamp val deletedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
-@JsonClass(generateAdapter = true)
-data class MessageAttachment(
-    val id: String,
-    @Json(name = "message_id") val messageId: String,
-    @Json(name = "storage_bucket") val storageBucket: String,
-    @Json(name = "storage_path") val storagePath: String,
-    @Json(name = "file_name") val fileName: String,
-    @Json(name = "mime_type") val mimeType: String,
-    @Json(name = "file_size_bytes") val fileSizeBytes: Long = 0,
-    @Json(name = "duration_ms") val durationMs: Int? = null,
-)
-
-@JsonClass(generateAdapter = true)
+@Keep
+@IgnoreExtraProperties
 data class AppNotification(
-    val id: String,
-    @Json(name = "user_id") val userId: String,
-    @Json(name = "actor_id") val actorId: String? = null,
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val actorId: String = "",
     val type: String = "system",
     val title: String = "",
     val body: String = "",
-    @Json(name = "reference_id") val referenceId: String? = null,
-    @Json(name = "is_read") val isRead: Boolean = false,
-    @Json(name = "created_at") val createdAt: String? = null,
-)
+    val referenceId: String? = null,
+    val read: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+) {
+    @get:Exclude
+    val isRead: Boolean get() = read
+}
 
-@JsonClass(generateAdapter = true)
+@Keep
+@IgnoreExtraProperties
 data class CallRecord(
-    val id: String,
-    @Json(name = "conversation_id") val conversationId: String? = null,
-    @Json(name = "caller_id") val callerId: String,
-    @Json(name = "callee_id") val calleeId: String,
-    @Json(name = "call_type") val callType: String = "audio",
+    @DocumentId val id: String = "",
+    val conversationId: String? = null,
+    val callerId: String = "",
+    val calleeId: String = "",
+    val participantUids: List<String> = emptyList(),
+    val callerName: String = "",
+    val calleeName: String = "",
+    val callerAvatarUrl: String? = null,
+    val calleeAvatarUrl: String? = null,
+    val callType: String = "audio",
     val status: String = "ringing",
-    @Json(name = "sdp_offer") val sdpOffer: String? = null,
-    @Json(name = "sdp_answer") val sdpAnswer: String? = null,
-    @Json(name = "started_at") val startedAt: String? = null,
-    @Json(name = "ended_at") val endedAt: String? = null,
-    @Json(name = "duration_seconds") val durationSeconds: Int = 0,
-    @Json(name = "created_at") val createdAt: String? = null,
-    @Transient val peerProfile: UserProfile? = null,
+    val durationSeconds: Long = 0L,
+    val offerSdp: String? = null,
+    val answerSdp: String? = null,
+    @ServerTimestamp val startedAt: Timestamp? = null,
+    @ServerTimestamp val endedAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @get:Exclude val peerProfile: UserProfile? = null,
 )
 
-@JsonClass(generateAdapter = true)
+@Keep
+@IgnoreExtraProperties
+data class IceCandidateDoc(
+    @DocumentId val id: String = "",
+    val callId: String = "",
+    val senderId: String = "",
+    val participantUids: List<String> = emptyList(),
+    val sdpMid: String? = null,
+    val sdpMLineIndex: Long = 0L,
+    val candidate: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
 data class BlockedUser(
-    val id: String,
-    @Json(name = "blocker_id") val blockerId: String,
-    @Json(name = "blocked_id") val blockedId: String,
-    @Json(name = "created_at") val createdAt: String? = null,
-    @Transient val profile: UserProfile? = null,
+    @DocumentId val id: String = "",
+    val blockerId: String = "",
+    val blockedId: String = "",
+    val displayName: String = "",
+    val username: String = "",
+    val avatarUrl: String? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
 data class ConnectionCheckResult(
@@ -198,19 +236,8 @@ data class AppPreferences(
     val pushGroupsEnabled: Boolean = true,
 )
 
-sealed interface AuthResult {
-    data class Authenticated(val session: AuthSession) : AuthResult
-    data class ConfirmationRequired(val email: String) : AuthResult
-    data class Error(val message: String) : AuthResult
-}
-
-sealed interface RealtimeEvent {
-    data class MessageChanged(val conversationId: String) : RealtimeEvent
-    data class FriendRequestsChanged(val payload: String) : RealtimeEvent
-    data class NotificationInserted(val userId: String) : RealtimeEvent
-    data class CallChanged(val callId: String, val status: String?) : RealtimeEvent
-    data class TypingStatus(val conversationId: String, val userId: String, val isTyping: Boolean) : RealtimeEvent
-    data class WebRtcSignal(val callId: String, val kind: String, val payload: String) : RealtimeEvent
-    data class ProfilePresenceChanged(val userId: String) : RealtimeEvent
-    data class ConnectionState(val connected: Boolean) : RealtimeEvent
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
 }

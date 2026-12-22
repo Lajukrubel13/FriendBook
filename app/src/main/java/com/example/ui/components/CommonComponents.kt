@@ -230,13 +230,13 @@ fun BackendSetupBanner(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        color = if (isConfigured && checkResult?.ok == true)
+        color = if (checkResult?.ok == true)
             FriendEmeraldOnline.copy(alpha = 0.12f)
         else
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            if (isConfigured && checkResult?.ok == true)
+            if (checkResult?.ok == true)
                 FriendEmeraldOnline.copy(alpha = 0.4f)
             else
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
@@ -305,18 +305,21 @@ fun BackendSetupBanner(
     }
 }
 
-fun formatRelativeTimestamp(iso: String?): String {
-    if (iso.isNullOrBlank()) return ""
+fun formatRelativeTimestamp(timestamp: com.google.firebase.Timestamp?): String {
+    if (timestamp == null) return ""
     return try {
-        val instant = java.time.Instant.parse(iso)
-        val local = java.time.LocalDateTime.ofInstant(instant, java.time.ZoneId.systemDefault())
-        val now = java.time.LocalDateTime.now()
-        if (local.toLocalDate() == now.toLocalDate()) {
-            "%02d:%02d".format(local.hour, local.minute)
+        val date = timestamp.toDate()
+        val cal = java.util.Calendar.getInstance().apply { time = date }
+        val now = java.util.Calendar.getInstance()
+        val sameDay = cal.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) &&
+            cal.get(java.util.Calendar.DAY_OF_YEAR) == now.get(java.util.Calendar.DAY_OF_YEAR)
+        if (sameDay) {
+            "%02d:%02d".format(cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
         } else {
-            "${local.monthValue}/${local.dayOfMonth}"
+            "${cal.get(java.util.Calendar.MONTH) + 1}/${cal.get(java.util.Calendar.DAY_OF_MONTH)}"
         }
     } catch (_: Exception) {
         ""
     }
 }
+
