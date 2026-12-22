@@ -74,6 +74,9 @@ class WebRtcCallManager(
     private val _isFrontCamera = MutableStateFlow(true)
     val isFrontCamera: StateFlow<Boolean> = _isFrontCamera.asStateFlow()
 
+    private val _isSpeakerOn = MutableStateFlow(isVideoCall)
+    val isSpeakerOn: StateFlow<Boolean> = _isSpeakerOn.asStateFlow()
+
     private var localAudioTrack: AudioTrack? = null
     private var started = false
     private var released = false
@@ -362,7 +365,21 @@ class WebRtcCallManager(
     }
 
     @Suppress("DEPRECATION")
+    fun setSpeakerphoneOn(enabled: Boolean) {
+        _isSpeakerOn.value = enabled
+        try {
+            audioManager?.let { am ->
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                am.isSpeakerphoneOn = enabled
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "setSpeakerphoneOn failed", e)
+        }
+    }
+
+    @Suppress("DEPRECATION")
     private fun configureAudioMode(speakerOn: Boolean) {
+        _isSpeakerOn.value = speakerOn
         try {
             audioManager?.let { am ->
                 previousAudioMode = am.mode

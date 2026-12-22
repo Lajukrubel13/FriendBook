@@ -107,6 +107,7 @@ fun ChatThreadScreen(
     onToggleVoiceRecord: () -> Unit,
     onEditMessage: (ChatMessage, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
+    onToggleReaction: (ChatMessage, String) -> Unit,
     onTypingChanged: (Boolean) -> Unit,
     onStartCall: (UserProfile, String) -> Unit,
     onAddGroupMember: (String) -> Unit,
@@ -344,7 +345,52 @@ fun ChatThreadScreen(
                             }
                         }
 
+                        if (msg.reactions.isNotEmpty() && !isDeleted) {
+                            val grouped = msg.reactions.values.groupingBy { it }.eachCount()
+                            Row(
+                                modifier = Modifier.padding(top = 3.dp, start = 4.dp, end = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                grouped.forEach { (emoji, count) ->
+                                    val iReacted = msg.reactions[myUserId] == emoji
+                                    Surface(
+                                        onClick = { onToggleReaction(msg, emoji) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (iReacted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                        shadowElevation = 1.dp,
+                                    ) {
+                                        Text(
+                                            text = if (count > 1) "$emoji $count" else emoji,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf("❤️", "👍", "😂", "😮", "😢", "🙏").forEach { emoji ->
+                                    Surface(
+                                        onClick = {
+                                            menuOpen = false
+                                            onToggleReaction(msg, emoji)
+                                        },
+                                        shape = CircleShape,
+                                        color = if (msg.reactions[myUserId] == emoji) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                    ) {
+                                        Text(
+                                            text = emoji,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
                             DropdownMenuItem(
                                 text = { Text(strings.reply) },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null) },

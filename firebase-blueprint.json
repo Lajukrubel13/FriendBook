@@ -102,6 +102,7 @@
         "attachmentMime": { "type": "string" },
         "attachmentSizeBytes": { "type": "integer" },
         "attachmentDurationMs": { "type": "integer" },
+        "reactions": { "type": "object", "description": "Map of userId to emoji reaction" },
         "editedAt": { "type": "string", "format": "date-time" },
         "deletedAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -189,6 +190,55 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reporterId", "reportedUserId", "reason", "status", "createdAt"]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Social feed status post with mood, background style, likes, and comment count.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "content": { "type": "string" },
+        "mood": { "type": "string" },
+        "styleKey": { "type": "string", "enum": ["classic", "ocean", "sunset", "emerald", "midnight"] },
+        "likeUids": { "type": "array" },
+        "commentCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "content", "styleKey", "likeUids", "commentCount", "createdAt", "updatedAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Comment under a social feed post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "content", "createdAt"]
+    },
+    "StoryNote": {
+      "title": "StoryNote",
+      "description": "24-hour gradient status story note.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "text": { "type": "string" },
+        "styleKey": { "type": "string", "enum": ["ocean", "sunset", "emerald", "midnight", "rose"] },
+        "viewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "text", "styleKey", "viewerUids", "createdAt"]
     }
   },
   "firestore": {
@@ -202,6 +252,9 @@
     "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/AppNotification" }, "description": "User notifications." },
     "/calls/{callId}": { "schema": { "$ref": "#/entities/CallRecord" }, "description": "WebRTC call signaling and history." },
     "/calls/{callId}/candidates/{candidateId}": { "schema": { "$ref": "#/entities/IceCandidate" }, "description": "Trickled WebRTC ICE candidates." },
-    "/reports/{reportId}": { "schema": { "$ref": "#/entities/UserReport" }, "description": "User safety reports." }
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/UserReport" }, "description": "User safety reports." },
+    "/posts/{postId}": { "schema": { "$ref": "#/entities/SocialPost" }, "description": "Social feed posts." },
+    "/posts/{postId}/comments/{commentId}": { "schema": { "$ref": "#/entities/PostComment" }, "description": "Comments on social feed posts." },
+    "/stories/{storyId}": { "schema": { "$ref": "#/entities/StoryNote" }, "description": "24-hour story notes." }
   }
 }

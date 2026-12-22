@@ -115,6 +115,7 @@ service cloud.firestore {
              isOptString(data, 'attachmentMime', 120) &&
              (!('attachmentSizeBytes' in data) || (data.attachmentSizeBytes is int && data.attachmentSizeBytes >= 0)) &&
              (!('attachmentDurationMs' in data) || (data.attachmentDurationMs is int && data.attachmentDurationMs >= 0)) &&
+             (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 50)) &&
              isOptTimestamp(data, 'editedAt') &&
              isOptTimestamp(data, 'deletedAt') &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -182,6 +183,40 @@ service cloud.firestore {
              data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 100 &&
              isOptString(data, 'details', 1000) &&
              data.status in ['open', 'reviewed', 'resolved', 'dismissed'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidPost(data) {
+      return data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             isOptString(data, 'authorName', 120) &&
+             isOptString(data, 'authorUsername', 60) &&
+             isOptString(data, 'authorAvatarUrl', 1000) &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 1500 &&
+             isOptString(data, 'mood', 40) &&
+             data.styleKey in ['classic', 'ocean', 'sunset', 'emerald', 'midnight'] &&
+             data.likeUids is list && data.likeUids.size() <= 500 &&
+             data.commentCount is int && data.commentCount >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidComment(data) {
+      return data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
+             data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             isOptString(data, 'authorName', 120) &&
+             isOptString(data, 'authorUsername', 60) &&
+             isOptString(data, 'authorAvatarUrl', 1000) &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 600 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidStory(data) {
+      return data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             isOptString(data, 'authorName', 120) &&
+             isOptString(data, 'authorAvatarUrl', 1000) &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 280 &&
+             data.styleKey in ['ocean', 'sunset', 'emerald', 'midnight', 'rose'] &&
+             data.viewerUids is list && data.viewerUids.size() <= 500 &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -304,7 +339,7 @@ service cloud.firestore {
                          incoming().senderId == request.auth.uid &&
                          request.auth.uid in incoming().memberUids &&
                          incoming().keys().hasAll(['conversationId', 'senderId', 'memberUids', 'content', 'messageType', 'status', 'deleted', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['conversationId', 'senderId', 'memberUids', 'content', 'messageType', 'replyToId', 'status', 'deleted', 'attachmentName', 'attachmentMime', 'attachmentSizeBytes', 'attachmentDurationMs', 'editedAt', 'deletedAt', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['conversationId', 'senderId', 'memberUids', 'content', 'messageType', 'replyToId', 'status', 'deleted', 'attachmentName', 'attachmentMime', 'attachmentSizeBytes', 'attachmentDurationMs', 'reactions', 'editedAt', 'deletedAt', 'createdAt', 'updatedAt']) &&
                          isValidMessage(incoming());
 
         allow update: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) &&
@@ -318,7 +353,8 @@ service cloud.firestore {
                            (request.auth.uid == existing().senderId &&
                              incoming().diff(existing()).affectedKeys().hasOnly(['content', 'editedAt', 'deleted', 'deletedAt', 'updatedAt'])) ||
                            (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
-                             incoming().status in ['delivered', 'seen'])
+                             incoming().status in ['delivered', 'seen']) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt']))
                          );
 
         allow delete: if isSignedIn() && isValidId(conversationId) && isValidId(messageId) &&
@@ -413,6 +449,72 @@ service cloud.firestore {
                        incoming().keys().hasAll(['reporterId', 'reportedUserId', 'reason', 'status', 'createdAt']) &&
                        incoming().keys().hasOnly(['reporterId', 'reportedUserId', 'reason', 'details', 'status', 'createdAt']) &&
                        isValidReport(incoming());
+    }
+
+    // 9. Social Feed Posts & Comments
+    match /posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() && isValidId(postId) &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().likeUids.size() == 0 &&
+                       incoming().commentCount == 0 &&
+                       incoming().keys().hasAll(['authorId', 'content', 'styleKey', 'likeUids', 'commentCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorAvatarUrl', 'content', 'mood', 'styleKey', 'likeUids', 'commentCount', 'createdAt', 'updatedAt']) &&
+                       isValidPost(incoming());
+
+      allow update: if isSignedIn() && isValidId(postId) &&
+                       isValidPost(incoming()) &&
+                       incoming().authorId == existing().authorId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (request.auth.uid == existing().authorId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['content', 'mood', 'styleKey', 'updatedAt'])) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['likeUids', 'updatedAt']) &&
+                           incoming().likeUids.toSet().difference(existing().likeUids.toSet()).hasOnly([request.auth.uid]) &&
+                           existing().likeUids.toSet().difference(incoming().likeUids.toSet()).hasOnly([request.auth.uid])) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']) &&
+                           (incoming().commentCount == existing().commentCount + 1 || incoming().commentCount == existing().commentCount - 1))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(postId) && existing().authorId == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(commentId);
+        allow list: if isSignedIn() && isValidId(postId);
+
+        allow create: if isSignedIn() && isValidId(postId) && isValidId(commentId) &&
+                         incoming().postId == postId &&
+                         incoming().authorId == request.auth.uid &&
+                         incoming().keys().hasAll(['postId', 'authorId', 'content', 'createdAt']) &&
+                         incoming().keys().hasOnly(['postId', 'authorId', 'authorName', 'authorUsername', 'authorAvatarUrl', 'content', 'createdAt']) &&
+                         isValidComment(incoming());
+
+        allow delete: if isSignedIn() && isValidId(postId) && isValidId(commentId) && existing().authorId == request.auth.uid;
+      }
+    }
+
+    // 10. 24-Hour Stories / Status Notes
+    match /stories/{storyId} {
+      allow get: if isSignedIn() && isValidId(storyId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() && isValidId(storyId) &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().keys().hasAll(['authorId', 'text', 'styleKey', 'viewerUids', 'createdAt']) &&
+                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorAvatarUrl', 'text', 'styleKey', 'viewerUids', 'createdAt']) &&
+                       isValidStory(incoming());
+
+      allow update: if isSignedIn() && isValidId(storyId) &&
+                       isValidStory(incoming()) &&
+                       incoming().authorId == existing().authorId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['viewerUids']) &&
+                       incoming().viewerUids.toSet().difference(existing().viewerUids.toSet()).hasOnly([request.auth.uid]) &&
+                       existing().viewerUids.toSet().difference(incoming().viewerUids.toSet()).size() == 0;
+
+      allow delete: if isSignedIn() && isValidId(storyId) && existing().authorId == request.auth.uid;
     }
   }
 }

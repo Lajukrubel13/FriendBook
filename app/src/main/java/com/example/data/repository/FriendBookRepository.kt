@@ -836,6 +836,34 @@ class FriendBookRepository(
         }
     }
 
+    suspend fun toggleMessageReaction(
+        conversationId: String,
+        messageId: String,
+        currentReactions: Map<String, String>,
+        emoji: String,
+    ): Result<Unit> {
+        val path = "conversations/$conversationId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val next = currentReactions.toMutableMap()
+            if (next[uid] == emoji) next.remove(uid) else next[uid] = emoji.take(12)
+            db.collection("conversations").document(conversationId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "reactions" to next,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     // -------------------------------------------------------------------------
     // NOTIFICATIONS
     // -------------------------------------------------------------------------

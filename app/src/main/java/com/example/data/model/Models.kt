@@ -149,6 +149,7 @@ data class ChatMessage(
     val attachmentMime: String? = null,
     val attachmentSizeBytes: Long? = null,
     val attachmentDurationMs: Long? = null,
+    val reactions: Map<String, String> = emptyMap(),
     @ServerTimestamp val editedAt: Timestamp? = null,
     @ServerTimestamp val deletedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,

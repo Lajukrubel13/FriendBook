@@ -73,6 +73,7 @@ fun FriendsScreen(
     sentRequests: List<FriendRequest>,
     blockedUsers: List<BlockedUser>,
     searchResults: List<UserProfile>,
+    suggestedUsers: List<UserProfile>,
     isSearching: Boolean,
     onSearchQuery: (String) -> Unit,
     onSendRequest: (UserProfile) -> Unit,
@@ -299,15 +300,60 @@ fun FriendsScreen(
                         }
                     } else if (searchResults.isEmpty()) {
                         val cleanedQuery = searchText.trim().trimStart('@').trim()
-                        EmptyStateView(
-                            illustrationRes = R.drawable.img_empty_messages,
-                            title = if (cleanedQuery.length >= 2) "No users found" else strings.tabDiscover,
-                            subtitle = if (cleanedQuery.length >= 2) {
-                                "No matching profile for \"${searchText.trim()}\". Note: you can't find your own account or users with friend requests turned off."
-                            } else {
-                                strings.searchUsersHint
-                            },
-                        )
+                        val suggestions = suggestedUsers.filter { u ->
+                            friends.none { it.effectiveId == u.effectiveId } &&
+                                blockedUsers.none { it.blockedId == u.effectiveId }
+                        }
+                        if (cleanedQuery.length < 2 && suggestions.isNotEmpty()) {
+                            Text(
+                                text = strings.suggestedPeople,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(suggestions, key = { it.id }) { user ->
+                                    val pendingSent = sentRequests.any { it.receiverId == user.effectiveId }
+                                    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            UserAvatar(
+                                                name = user.displayName,
+                                                photoUrl = user.avatarUrl,
+                                                isOnline = user.isOnline && user.showOnlineStatus,
+                                                showOnlineBadge = true,
+                                                size = 48.dp,
+                                            )
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(user.displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("@${user.username} • ${user.uniqueCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            if (pendingSent) {
+                                                OutlinedButton(onClick = {}, enabled = false) { Text(strings.tabSent) }
+                                            } else {
+                                                Button(onClick = { onSendRequest(user) }, shape = RoundedCornerShape(12.dp)) {
+                                                    Icon(Icons.Rounded.PersonAdd, contentDescription = null)
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(strings.addFriend)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            EmptyStateView(
+                                illustrationRes = R.drawable.img_empty_messages,
+                                title = if (cleanedQuery.length >= 2) "No users found" else strings.tabDiscover,
+                                subtitle = if (cleanedQuery.length >= 2) {
+                                    "No matching profile for \"${searchText.trim()}\". Note: you can't find your own account or users with friend requests turned off."
+                                } else {
+                                    strings.searchUsersHint
+                                },
+                            )
+                        }
                     } else {
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(searchResults, key = { it.id }) { user ->

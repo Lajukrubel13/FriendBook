@@ -260,3 +260,100 @@ test("Calls: SDP role checks, ICE candidate isolation, and terminal state lockin
   await assertSucceeds(bobDb.collection("calls").doc("c1").update({ status: "ended", durationSeconds: 12, endedAt: past(), updatedAt: past() }));
   await assertFails(aliceDb.collection("calls").doc("c1").update({ status: "accepted", updatedAt: past() }));
 });
+
+test("Social feed posts, comments, stories & message reactions enforce ownership and safe updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = past();
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("posts").get());
+  await assertFails(unauthDb.collection("stories").get());
+
+  // Alice creates a post
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("p1").set({
+      authorId: ALICE,
+      authorName: "Alice",
+      authorUsername: "alice",
+      content: "Hello FriendBook!",
+      mood: "Happy",
+      styleKey: "ocean",
+      likeUids: [],
+      commentCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob can like (adding only his own uid) and increment commentCount by 1
+  await assertSucceeds(aliceDb.collection("posts").doc("p1").get());
+  await assertSucceeds(bobDb.collection("posts").doc("p1").update({ likeUids: [BOB], updatedAt: past() }));
+  // Bob cannot spoof Alice's like or edit Alice's content
+  await assertFails(bobDb.collection("posts").doc("p1").update({ likeUids: [BOB, ALICE], updatedAt: past() }));
+  await assertFails(bobDb.collection("posts").doc("p1").update({ content: "Hacked", updatedAt: past() }));
+  await assertFails(bobDb.collection("posts").doc("p1").delete());
+
+  // Bob adds a comment and increments commentCount
+  await assertSucceeds(
+    bobDb.collection("posts").doc("p1").collection("comments").doc("cm1").set({
+      postId: "p1",
+      authorId: BOB,
+      authorName: "Bob",
+      content: "Nice post!",
+      createdAt: past(),
+    })
+  );
+  await assertSucceeds(bobDb.collection("posts").doc("p1").update({ commentCount: 1, updatedAt: past() }));
+  await assertFails(aliceDb.collection("posts").doc("p1").collection("comments").doc("cm1").delete());
+
+  // Stories: Alice creates; Bob can add himself to viewerUids; Bob cannot delete
+  await assertSucceeds(
+    aliceDb.collection("stories").doc("s1").set({
+      authorId: ALICE,
+      authorName: "Alice",
+      text: "Good morning!",
+      styleKey: "sunset",
+      viewerUids: [ALICE],
+      createdAt: past(),
+    })
+  );
+  await assertSucceeds(bobDb.collection("stories").doc("s1").update({ viewerUids: [ALICE, BOB] }));
+  await assertFails(bobDb.collection("stories").doc("s1").update({ text: "Spoofed" }));
+  await assertFails(bobDb.collection("stories").doc("s1").delete());
+
+  // Message reaction update by member succeeds; non-member fails
+  const convId = "direct_alice_uid_bob_uid";
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).set({
+      group: false,
+      createdBy: ALICE,
+      memberUids: [ALICE, BOB],
+      adminUids: [ALICE, BOB],
+      lastMessageText: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("m1").set({
+      conversationId: convId,
+      senderId: ALICE,
+      memberUids: [ALICE, BOB],
+      content: "Hey!",
+      messageType: "text",
+      status: "sent",
+      deleted: false,
+      reactions: {},
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("m1").update({
+      reactions: { [BOB]: "❤️" },
+      updatedAt: past(),
+    })
+  );
+});

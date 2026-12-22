@@ -16,8 +16,13 @@ import com.example.data.model.ConnectionCheckResult
 import com.example.data.model.Conversation
 import com.example.data.model.ConversationMember
 import com.example.data.model.FriendRequest
+import com.example.data.model.PostComment
+import com.example.data.model.SocialPost
+import com.example.data.model.StoryNote
 import com.example.data.model.UserProfile
 import com.example.data.repository.FriendBookRepository
+import com.example.data.repository.SocialRepository
+import com.example.data.webrtc.CallRingtoneManager
 import com.example.data.webrtc.WebRtcCallManager
 import com.example.data.webrtc.WebRtcConnectionState
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -48,6 +53,7 @@ data class ActiveCallUiState(
     val isMuted: Boolean = false,
     val isCameraOn: Boolean = false,
     val isFrontCamera: Boolean = true,
+    val isSpeakerOn: Boolean = false,
     val durationSeconds: Int = 0,
     val connectionState: WebRtcConnectionState = WebRtcConnectionState.IDLE,
     val localVideoTrack: VideoTrack? = null,
@@ -60,6 +66,7 @@ data class ActiveCallUiState(
 class FriendBookViewModel(
     private val appContext: Context,
     private val repository: FriendBookRepository,
+    private val socialRepository: SocialRepository,
     val currentUserId: String,
     private val initialFullName: String? = null,
     private val initialUsername: String? = null,
@@ -88,6 +95,7 @@ class FriendBookViewModel(
     private val _activeCall = MutableStateFlow<ActiveCallUiState?>(null)
     val activeCall: StateFlow<ActiveCallUiState?> = _activeCall.asStateFlow()
 
+    private val ringtoneManager = CallRingtoneManager(appContext)
     private var webRtcManager: WebRtcCallManager? = null
     private var activeCallIdForRtc: String? = null
     private var iceCandidatesJob: Job? = null
@@ -95,6 +103,26 @@ class FriendBookViewModel(
     private var callTimerJob: Job? = null
     private var lastAudioPerm = false
     private var lastCameraPerm = false
+
+    private val _openPostIdForComments = MutableStateFlow<String?>(null)
+    private val _suggestedUsers = MutableStateFlow<List<UserProfile>>(emptyList())
+    val suggestedUsers: StateFlow<List<UserProfile>> = _suggestedUsers.asStateFlow()
+
+    val posts: StateFlow<List<SocialPost>> = socialRepository.observePosts(currentUserId)
+        .handleStreamError("posts", emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val stories: StateFlow<List<StoryNote>> = socialRepository.observeStories(currentUserId)
+        .handleStreamError("stories", emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val activePostComments: StateFlow<List<PostComment>> = _openPostIdForComments
+        .flatMapLatest { postId ->
+            if (postId == null) flowOf(emptyList())
+            else socialRepository.observeComments(postId, currentUserId)
+                .handleStreamError("comments/$postId", emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private val _groupMembers = MutableStateFlow<Map<String, List<ConversationMember>>>(emptyMap())
     val groupMembers: StateFlow<Map<String, List<ConversationMember>>> = _groupMembers.asStateFlow()
@@ -280,10 +308,11 @@ class FriendBookViewModel(
                             }
                             "accepted" -> {
                                 val newlyAccepted = !current.isAccepted
-                                _activeCall.value = current.copy(isAccepted = true, record = updated)
                                 if (newlyAccepted) {
+                                    ringtoneManager.stop()
                                     startCallTimer(current.record.id)
                                 }
+                                _activeCall.value = current.copy(isAccepted = true, record = updated)
                                 if (!current.isIncoming && !updated.answerSdp.isNullOrBlank()) {
                                     webRtcManager?.applyRemoteAnswer(updated.answerSdp)
                                 }
@@ -303,9 +332,22 @@ class FriendBookViewModel(
                             peer = peer,
                             isIncoming = true,
                             isCameraOn = incoming.callType == "video",
+                            isSpeakerOn = incoming.callType == "video",
+                        )
+                        ringtoneManager.startIncomingRingtone(
+                            callerName = peer.displayName,
+                            isVideo = incoming.callType == "video",
+                            showNotification = preferences.value.pushCallsEnabled,
                         )
                     }
                 }
+            }
+        }
+
+        // Load suggested discoverable users once signed in
+        viewModelScope.launch {
+            socialRepository.discoverSuggestedUsers().onSuccess { users ->
+                _suggestedUsers.value = users
             }
         }
     }
@@ -613,7 +655,9 @@ class FriendBookViewModel(
                         peer = peer,
                         isIncoming = false,
                         isCameraOn = callType == "video",
+                        isSpeakerOn = callType == "video",
                     )
+                    ringtoneManager.startOutgoingRingback()
                 },
                 onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not initiate call signaling." },
             )
@@ -693,17 +737,21 @@ class FriendBookViewModel(
             val connState: WebRtcConnectionState,
             val mediaErr: String?,
             val isFront: Boolean,
+            val isSpeaker: Boolean,
         )
 
         rtcStateJob = viewModelScope.launch {
-            combine(
+            val baseFlow = combine(
                 manager.localVideoTrack,
                 manager.remoteVideoTrack,
                 manager.connectionState,
                 manager.mediaError,
                 manager.isFrontCamera,
             ) { localTrack, remoteTrack, connState, mediaErr, isFront ->
-                RtcSnapshot(localTrack, remoteTrack, connState, mediaErr, isFront)
+                RtcSnapshot(localTrack, remoteTrack, connState, mediaErr, isFront, manager.isSpeakerOn.value)
+            }
+            combine(baseFlow, manager.isSpeakerOn) { base, isSpeaker ->
+                base.copy(isSpeaker = isSpeaker)
             }.collect { snap ->
                 val latest = _activeCall.value
                 if (latest != null && latest.record.id == callId) {
@@ -713,6 +761,7 @@ class FriendBookViewModel(
                         connectionState = snap.connState,
                         mediaError = snap.mediaErr,
                         isFrontCamera = snap.isFront,
+                        isSpeakerOn = snap.isSpeaker,
                         eglBaseContext = manager.eglBaseContext,
                     )
                 }
@@ -744,6 +793,7 @@ class FriendBookViewModel(
 
     fun acceptActiveCall() {
         val current = _activeCall.value ?: return
+        ringtoneManager.stop()
         val updated = current.copy(isAccepted = true)
         _activeCall.value = updated
         viewModelScope.launch {
@@ -790,6 +840,96 @@ class FriendBookViewModel(
         webRtcManager?.switchCamera()
     }
 
+    fun toggleCallSpeaker() {
+        val current = _activeCall.value ?: return
+        val next = !current.isSpeakerOn
+        _activeCall.value = current.copy(isSpeakerOn = next)
+        webRtcManager?.setSpeakerphoneOn(next)
+    }
+
+    // -------------------------------------------------------------------------
+    // SOCIAL FEED, COMMENTS, STORIES & MESSAGE REACTIONS
+    // -------------------------------------------------------------------------
+    fun openPostComments(postId: String?) {
+        _openPostIdForComments.value = postId
+    }
+
+    fun createPost(content: String, mood: String?, styleKey: String) {
+        viewModelScope.launch {
+            socialRepository.createPost(currentProfile.value, content, mood, styleKey).fold(
+                onSuccess = { _feedbackMessage.value = "Post shared!" },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not publish post." },
+            )
+        }
+    }
+
+    fun deletePost(postId: String) {
+        viewModelScope.launch {
+            socialRepository.deletePost(postId).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not delete post."
+            }
+        }
+    }
+
+    fun togglePostLike(post: SocialPost) {
+        viewModelScope.launch {
+            socialRepository.toggleLike(post).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not update like."
+            }
+        }
+    }
+
+    fun addComment(postId: String, content: String) {
+        viewModelScope.launch {
+            socialRepository.addComment(postId, currentProfile.value, content).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not add comment."
+            }
+        }
+    }
+
+    fun deleteComment(postId: String, commentId: String) {
+        viewModelScope.launch {
+            socialRepository.deleteComment(postId, commentId).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not delete comment."
+            }
+        }
+    }
+
+    fun createStory(text: String, styleKey: String) {
+        viewModelScope.launch {
+            socialRepository.createStory(currentProfile.value, text, styleKey).fold(
+                onSuccess = { _feedbackMessage.value = "Story added for 24 hours!" },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not add story." },
+            )
+        }
+    }
+
+    fun markStoryViewed(storyId: String) {
+        viewModelScope.launch { socialRepository.markStoryViewed(storyId) }
+    }
+
+    fun deleteStory(storyId: String) {
+        viewModelScope.launch {
+            socialRepository.deleteStory(storyId).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not delete story."
+            }
+        }
+    }
+
+    fun refreshSuggestedUsers() {
+        viewModelScope.launch {
+            socialRepository.discoverSuggestedUsers().onSuccess { _suggestedUsers.value = it }
+        }
+    }
+
+    fun toggleMessageReaction(conversationId: String, message: ChatMessage, emoji: String) {
+        viewModelScope.launch {
+            repository.toggleMessageReaction(conversationId, message.id, message.reactions, emoji).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not react to message."
+            }
+        }
+    }
+
     private fun startCallTimer(callId: String) {
         callTimerJob?.cancel()
         callTimerJob = viewModelScope.launch {
@@ -814,6 +954,7 @@ class FriendBookViewModel(
     }
 
     private fun cleanupActiveCall() {
+        ringtoneManager.stop()
         callTimerJob?.cancel()
         callTimerJob = null
         releaseWebRtcOnly()

@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -77,6 +79,7 @@ fun CallOverlayScreen(
     onReject: () -> Unit,
     onEnd: () -> Unit,
     onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
     onToggleCamera: () -> Unit,
     onSwitchCamera: () -> Unit,
 ) {
@@ -345,7 +348,7 @@ fun CallOverlayScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CallControlButton(
@@ -355,6 +358,14 @@ fun CallOverlayScreen(
                         iconColor = if (call.isMuted) Color(0xFF0A2463) else Color.White,
                         testTag = "call_mute_button",
                         onClick = onToggleMute,
+                    )
+                    CallControlButton(
+                        icon = if (call.isSpeakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        label = if (call.isSpeakerOn) strings.speakerOn else strings.speakerOff,
+                        containerColor = if (call.isSpeakerOn) Color.White else Color.White.copy(alpha = 0.22f),
+                        iconColor = if (call.isSpeakerOn) Color(0xFF0A2463) else Color.White,
+                        testTag = "call_speaker_button",
+                        onClick = onToggleSpeaker,
                     )
                     if (isVideo) {
                         CallControlButton(

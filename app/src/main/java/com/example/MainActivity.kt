@@ -81,6 +81,7 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.AppPreferences
 import com.example.data.model.AppThemeMode
 import com.example.data.repository.FriendBookRepository
+import com.example.data.repository.SocialRepository
 import com.example.ui.components.FriendBookLogoMark
 import com.example.ui.components.OfflineBanner
 import com.example.ui.localization.LocalStrings
@@ -260,9 +261,14 @@ private fun AuthenticatedFriendBookApp(
                     db = db,
                     auth = Firebase.auth,
                 )
+                val socialRepository = SocialRepository(
+                    db = db,
+                    auth = Firebase.auth,
+                )
                 FriendBookViewModel(
                     appContext = appContext,
                     repository = repository,
+                    socialRepository = socialRepository,
                     currentUserId = userId,
                     initialFullName = initialFullName,
                     initialUsername = initialUsername,
@@ -291,6 +297,10 @@ private fun AuthenticatedFriendBookApp(
     val activeCall by vm.activeCall.collectAsStateWithLifecycle()
     val groupMembersMap by vm.groupMembers.collectAsStateWithLifecycle()
     val isRecordingVoice by vm.isRecordingVoice.collectAsStateWithLifecycle()
+    val posts by vm.posts.collectAsStateWithLifecycle()
+    val stories by vm.stories.collectAsStateWithLifecycle()
+    val activePostComments by vm.activePostComments.collectAsStateWithLifecycle()
+    val suggestedUsers by vm.suggestedUsers.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -384,6 +394,7 @@ private fun AuthenticatedFriendBookApp(
                         onToggleVoiceRecord = { vm.toggleVoiceRecording(conv) },
                         onEditMessage = { msg, text -> vm.editMessage(conv.id, msg, text) },
                         onDeleteMessage = { msgId -> vm.deleteMessage(conv.id, msgId) },
+                        onToggleReaction = { msg, emoji -> vm.toggleMessageReaction(conv.id, msg, emoji) },
                         onTypingChanged = { typing -> vm.notifyTyping(conv, typing) },
                         onStartCall = { peer, type -> vm.startCall(peer, conv.id, type) },
                         onAddGroupMember = { uid -> vm.addGroupMember(conv, uid) },
@@ -478,9 +489,13 @@ private fun AuthenticatedFriendBookApp(
                                 OfflineBanner(isOffline = !isOnlineNetwork)
                                 when (selectedTab) {
                                     0 -> HomeScreen(
+                                        myUserId = userId,
                                         currentProfile = currentProfile,
                                         friends = friends,
                                         conversations = conversations,
+                                        posts = posts,
+                                        stories = stories,
+                                        activePostComments = activePostComments,
                                         unreadNotificationCount = unreadNotifications,
                                         isRealtimeConnected = isRealtimeConnected,
                                         onSearchClick = { friendsInitialTab = 3; selectedTab = 2 },
@@ -495,6 +510,18 @@ private fun AuthenticatedFriendBookApp(
                                         onConversationClick = { conv ->
                                             openConversationId = conv.id
                                         },
+                                        onCreatePost = vm::createPost,
+                                        onDeletePost = vm::deletePost,
+                                        onTogglePostLike = vm::togglePostLike,
+                                        onOpenComments = vm::openPostComments,
+                                        onAddComment = vm::addComment,
+                                        onDeleteComment = vm::deleteComment,
+                                        onMessageUserId = { targetUid ->
+                                            vm.openDirectChat(targetUid) { cid -> openConversationId = cid }
+                                        },
+                                        onCreateStory = vm::createStory,
+                                        onStoryViewed = vm::markStoryViewed,
+                                        onDeleteStory = vm::deleteStory,
                                     )
                                     1 -> ChatsScreen(
                                         conversations = conversations,
@@ -516,6 +543,7 @@ private fun AuthenticatedFriendBookApp(
                                         sentRequests = sentRequests,
                                         blockedUsers = blockedUsers,
                                         searchResults = searchResults,
+                                        suggestedUsers = suggestedUsers,
                                         isSearching = isSearching,
                                         onSearchQuery = { query -> vm.searchUsers(query) },
                                         onSendRequest = vm::sendFriendRequest,
@@ -565,6 +593,7 @@ private fun AuthenticatedFriendBookApp(
                     onReject = { vm.endActiveCall(reject = true) },
                     onEnd = { vm.endActiveCall(reject = false) },
                     onToggleMute = vm::toggleCallMute,
+                    onToggleSpeaker = vm::toggleCallSpeaker,
                     onToggleCamera = vm::toggleCallCamera,
                     onSwitchCamera = vm::switchCallCamera,
                 )
