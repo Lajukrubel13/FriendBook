@@ -17,10 +17,18 @@ import com.example.data.model.Conversation
 import com.example.data.model.ConversationMember
 import com.example.data.model.FriendRequest
 import com.example.data.model.PostComment
+import com.example.data.model.ReelComment
+import com.example.data.model.ReelItem
+import com.example.data.model.SavedBookmark
 import com.example.data.model.SocialPost
+import com.example.data.model.StarterMediaCatalog
 import com.example.data.model.StoryNote
 import com.example.data.model.UserProfile
+import com.example.data.model.extractHashtags
+import com.google.firebase.Timestamp
+import java.util.UUID
 import com.example.data.repository.FriendBookRepository
+import com.example.data.repository.RemoteReelsRepository
 import com.example.data.repository.SocialRepository
 import com.example.data.webrtc.CallRingtoneManager
 import com.example.data.webrtc.WebRtcCallManager
@@ -109,22 +117,143 @@ class FriendBookViewModel(
     private val shownSystemNotifIds = mutableSetOf<String>()
 
     private val _openPostIdForComments = MutableStateFlow<String?>(null)
+    private val _openReelIdForComments = MutableStateFlow<String?>(null)
+    private val _isRefreshingSocial = MutableStateFlow(false)
+    val isRefreshingSocial: StateFlow<Boolean> = _isRefreshingSocial.asStateFlow()
     private val _suggestedUsers = MutableStateFlow<List<UserProfile>>(emptyList())
     val suggestedUsers: StateFlow<List<UserProfile>> = _suggestedUsers.asStateFlow()
 
-    val posts: StateFlow<List<SocialPost>> = socialRepository.observePosts(currentUserId)
+    private val remoteReelsRepository = RemoteReelsRepository()
+    private val _remoteReels = MutableStateFlow<List<ReelItem>>(emptyList())
+    private val _isLoadingMoreReels = MutableStateFlow(false)
+    val isLoadingMoreReels: StateFlow<Boolean> = _isLoadingMoreReels.asStateFlow()
+    private var nextRemotePage = 1
+
+    private val baseStarterPosts = StarterMediaCatalog.starterPosts()
+    private val baseStarterReels = StarterMediaCatalog.starterReels()
+    private val _localStarterLikedIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _localStarterViewOffsets = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val _localStarterPostComments = MutableStateFlow<Map<String, List<PostComment>>>(emptyMap())
+    private val _localStarterReelComments = MutableStateFlow<Map<String, List<ReelComment>>>(emptyMap())
+
+    private val rawPosts: Flow<List<SocialPost>> = socialRepository.observePosts(currentUserId)
         .handleStreamError("posts", emptyList())
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val posts: StateFlow<List<SocialPost>> = combine(
+        rawPosts,
+        _remoteReels,
+        _localStarterLikedIds,
+        _localStarterPostComments,
+    ) { livePosts, remoteList, likedIds, localComments ->
+        val remoteVideoPosts = remoteList.map { r ->
+            SocialPost(
+                id = r.id,
+                authorId = r.authorId,
+                authorName = r.authorName,
+                authorUsername = r.authorUsername,
+                content = r.caption,
+                mood = "🌐 ${r.sourceLabel ?: "Live Web"}",
+                styleKey = r.styleKey,
+                mediaUrl = r.videoUrl,
+                mediaType = "video",
+                category = r.category,
+                hashtags = r.hashtags,
+                likeUids = r.likeUids,
+                commentCount = r.commentCount,
+                createdAt = r.createdAt,
+                updatedAt = r.updatedAt,
+                thumbnailUrl = r.thumbnailUrl,
+                isStarter = true,
+            )
+        }
+        val combinedStarter = (baseStarterPosts + remoteVideoPosts).distinctBy { it.id }.map { p ->
+            val liked = p.id in likedIds
+            val updatedLikes = if (liked && currentUserId !in p.likeUids) p.likeUids + currentUserId else p.likeUids
+            val baseComments = StarterMediaCatalog.starterPostComments(p.id)
+            val commentList = localComments[p.id] ?: baseComments
+            p.copy(
+                likeUids = updatedLikes,
+                commentCount = commentList.size.toLong(),
+            )
+        }
+        livePosts + combinedStarter
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), baseStarterPosts)
+
+    val videoPosts: StateFlow<List<SocialPost>> = posts
+        .map { list -> list.filter { it.hasVideo } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), baseStarterPosts.filter { it.hasVideo })
 
     val stories: StateFlow<List<StoryNote>> = socialRepository.observeStories(currentUserId)
         .handleStreamError("stories", emptyList())
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val rawReels: Flow<List<ReelItem>> = socialRepository.observeReels(currentUserId)
+        .handleStreamError("reels", emptyList())
+
+    val reels: StateFlow<List<ReelItem>> = combine(
+        rawReels,
+        _remoteReels,
+        _localStarterLikedIds,
+        _localStarterViewOffsets,
+        _localStarterReelComments,
+    ) { liveReels, remoteList, likedIds, viewOffsets, localComments ->
+        val catalogWithState = (baseStarterReels + remoteList).distinctBy { it.id }.map { r ->
+            val liked = r.id in likedIds
+            val updatedLikes = if (liked && currentUserId !in r.likeUids) r.likeUids + currentUserId else r.likeUids
+            val baseComments = StarterMediaCatalog.starterReelComments(r.id)
+            val commentList = localComments[r.id] ?: baseComments
+            r.copy(
+                likeUids = updatedLikes,
+                viewCount = r.viewCount + (viewOffsets[r.id] ?: 0L),
+                commentCount = commentList.size.toLong(),
+            )
+        }
+        liveReels + catalogWithState
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), baseStarterReels)
+
+    val bookmarks: StateFlow<List<SavedBookmark>> = socialRepository.observeBookmarks(currentUserId)
+        .handleStreamError("bookmarks", emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val trendingHashtags: StateFlow<List<Pair<String, Int>>> = combine(posts, reels) { postList, reelList ->
+        val counts = mutableMapOf<String, Int>()
+        postList.forEach { p ->
+            val tags = if (p.hashtags.isNotEmpty()) p.hashtags else extractHashtags(p.content)
+            tags.forEach { tag -> counts[tag] = (counts[tag] ?: 0) + 1 }
+        }
+        reelList.forEach { r ->
+            val tags = if (r.hashtags.isNotEmpty()) r.hashtags else extractHashtags(r.caption)
+            tags.forEach { tag -> counts[tag] = (counts[tag] ?: 0) + 1 }
+        }
+        counts.entries
+            .sortedByDescending { it.value }
+            .take(15)
+            .map { it.key to it.value }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     val activePostComments: StateFlow<List<PostComment>> = _openPostIdForComments
         .flatMapLatest { postId ->
-            if (postId == null) flowOf(emptyList())
-            else socialRepository.observeComments(postId, currentUserId)
-                .handleStreamError("comments/$postId", emptyList())
+            when {
+                postId == null -> flowOf(emptyList())
+                StarterMediaCatalog.isStarterId(postId) -> _localStarterPostComments.map { map ->
+                    map[postId] ?: StarterMediaCatalog.starterPostComments(postId)
+                }
+                else -> socialRepository.observeComments(postId, currentUserId)
+                    .handleStreamError("comments/$postId", emptyList())
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val activeReelComments: StateFlow<List<ReelComment>> = _openReelIdForComments
+        .flatMapLatest { reelId ->
+            when {
+                reelId == null -> flowOf(emptyList())
+                StarterMediaCatalog.isStarterId(reelId) -> _localStarterReelComments.map { map ->
+                    map[reelId] ?: StarterMediaCatalog.starterReelComments(reelId)
+                }
+                else -> socialRepository.observeReelComments(reelId, currentUserId)
+                    .handleStreamError("reel_comments/$reelId", emptyList())
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
@@ -276,6 +405,9 @@ class FriendBookViewModel(
             }
             _isOnlineNetwork.value = repository.checkConnectivity()
         }
+
+        // Automatically fetch live public Reels from the open web on startup
+        loadMoreReels()
 
         // Hydrate peer profiles whenever friendships or direct conversations change
         viewModelScope.launch {
@@ -934,9 +1066,24 @@ class FriendBookViewModel(
         _openPostIdForComments.value = postId
     }
 
-    fun createPost(content: String, mood: String?, styleKey: String) {
+    fun createPost(
+        content: String,
+        mood: String?,
+        styleKey: String,
+        mediaUrl: String? = null,
+        mediaType: String = "none",
+        category: String? = null,
+    ) {
         viewModelScope.launch {
-            socialRepository.createPost(currentProfile.value, content, mood, styleKey).fold(
+            socialRepository.createPost(
+                author = currentProfile.value,
+                content = content,
+                mood = mood,
+                styleKey = styleKey,
+                mediaUrl = mediaUrl,
+                mediaType = mediaType,
+                category = category,
+            ).fold(
                 onSuccess = { _feedbackMessage.value = "Post shared!" },
                 onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not publish post." },
             )
@@ -944,6 +1091,7 @@ class FriendBookViewModel(
     }
 
     fun deletePost(postId: String) {
+        if (StarterMediaCatalog.isStarterId(postId)) return
         viewModelScope.launch {
             socialRepository.deletePost(postId).onFailure {
                 _feedbackMessage.value = it.localizedMessage ?: "Could not delete post."
@@ -952,6 +1100,11 @@ class FriendBookViewModel(
     }
 
     fun togglePostLike(post: SocialPost) {
+        if (post.isStarter || StarterMediaCatalog.isStarterId(post.id)) {
+            val curr = _localStarterLikedIds.value
+            _localStarterLikedIds.value = if (post.id in curr) curr - post.id else curr + post.id
+            return
+        }
         viewModelScope.launch {
             socialRepository.toggleLike(post).onFailure {
                 _feedbackMessage.value = it.localizedMessage ?: "Could not update like."
@@ -960,14 +1113,37 @@ class FriendBookViewModel(
     }
 
     fun addComment(postId: String, content: String) {
+        val clean = content.trim().take(600)
+        if (clean.isEmpty()) return
+        if (StarterMediaCatalog.isStarterId(postId)) {
+            val author = currentProfile.value
+            val existing = _localStarterPostComments.value[postId] ?: StarterMediaCatalog.starterPostComments(postId)
+            val newComment = PostComment(
+                id = "local_${UUID.randomUUID()}",
+                postId = postId,
+                authorId = currentUserId,
+                authorName = author?.displayName ?: "FriendBook User",
+                authorUsername = author?.username.orEmpty(),
+                authorAvatarUrl = author?.avatarUrl,
+                content = clean,
+                createdAt = Timestamp.now(),
+            )
+            _localStarterPostComments.value = _localStarterPostComments.value + (postId to (existing + newComment))
+            return
+        }
         viewModelScope.launch {
-            socialRepository.addComment(postId, currentProfile.value, content).onFailure {
+            socialRepository.addComment(postId, currentProfile.value, clean).onFailure {
                 _feedbackMessage.value = it.localizedMessage ?: "Could not add comment."
             }
         }
     }
 
     fun deleteComment(postId: String, commentId: String) {
+        if (StarterMediaCatalog.isStarterId(postId)) {
+            val existing = _localStarterPostComments.value[postId] ?: StarterMediaCatalog.starterPostComments(postId)
+            _localStarterPostComments.value = _localStarterPostComments.value + (postId to existing.filterNot { it.id == commentId })
+            return
+        }
         viewModelScope.launch {
             socialRepository.deleteComment(postId, commentId).onFailure {
                 _feedbackMessage.value = it.localizedMessage ?: "Could not delete comment."
@@ -999,6 +1175,165 @@ class FriendBookViewModel(
     fun refreshSuggestedUsers() {
         viewModelScope.launch {
             socialRepository.discoverSuggestedUsers().onSuccess { _suggestedUsers.value = it }
+        }
+    }
+
+    fun refreshSocialFeed() {
+        viewModelScope.launch {
+            _isRefreshingSocial.value = true
+            _isOnlineNetwork.value = repository.checkConnectivity()
+            socialRepository.discoverSuggestedUsers().onSuccess { _suggestedUsers.value = it }
+            loadMoreReelsInternal(prepend = true)
+            delay(400L)
+            _isRefreshingSocial.value = false
+        }
+    }
+
+    fun loadMoreReels() {
+        if (_isLoadingMoreReels.value) return
+        viewModelScope.launch {
+            loadMoreReelsInternal(prepend = false)
+        }
+    }
+
+    private suspend fun loadMoreReelsInternal(prepend: Boolean) {
+        if (_isLoadingMoreReels.value) return
+        _isLoadingMoreReels.value = true
+        try {
+            val pageToFetch = nextRemotePage
+            nextRemotePage += 1
+            val fetched = remoteReelsRepository.fetchReelsPage(pageToFetch)
+            if (fetched.isNotEmpty()) {
+                val existing = _remoteReels.value
+                val existingIds = existing.map { it.id }.toSet()
+                val fresh = fetched.filter { it.id !in existingIds }
+                if (fresh.isNotEmpty()) {
+                    _remoteReels.value = if (prepend) fresh + existing else existing + fresh
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("FriendBookVM", "Could not load remote reels: ${e.message}")
+        } finally {
+            _isLoadingMoreReels.value = false
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // REELS, REEL COMMENTS & BOOKMARKS
+    // -------------------------------------------------------------------------
+    fun openReelComments(reelId: String?) {
+        _openReelIdForComments.value = reelId
+    }
+
+    fun createReel(
+        caption: String,
+        videoUrl: String?,
+        thumbnailUrl: String?,
+        audioTitle: String?,
+        category: String,
+        styleKey: String,
+    ) {
+        viewModelScope.launch {
+            socialRepository.createReel(
+                author = currentProfile.value,
+                caption = caption,
+                videoUrl = videoUrl,
+                thumbnailUrl = thumbnailUrl,
+                audioTitle = audioTitle,
+                category = category,
+                styleKey = styleKey,
+            ).fold(
+                onSuccess = { _feedbackMessage.value = "Reel published!" },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not publish reel." },
+            )
+        }
+    }
+
+    fun deleteReel(reelId: String) {
+        if (StarterMediaCatalog.isStarterId(reelId)) return
+        viewModelScope.launch {
+            socialRepository.deleteReel(reelId).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not delete reel."
+            }
+        }
+    }
+
+    fun toggleReelLike(reel: ReelItem) {
+        if (reel.isStarter || StarterMediaCatalog.isStarterId(reel.id)) {
+            val curr = _localStarterLikedIds.value
+            _localStarterLikedIds.value = if (reel.id in curr) curr - reel.id else curr + reel.id
+            return
+        }
+        viewModelScope.launch {
+            socialRepository.toggleReelLike(reel).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not update like."
+            }
+        }
+    }
+
+    fun incrementReelView(reelId: String) {
+        if (StarterMediaCatalog.isStarterId(reelId)) {
+            val curr = _localStarterViewOffsets.value
+            _localStarterViewOffsets.value = curr + (reelId to ((curr[reelId] ?: 0L) + 1L))
+            return
+        }
+        viewModelScope.launch {
+            socialRepository.incrementReelView(reelId)
+        }
+    }
+
+    fun addReelComment(reelId: String, content: String) {
+        val clean = content.trim().take(600)
+        if (clean.isEmpty()) return
+        if (StarterMediaCatalog.isStarterId(reelId)) {
+            val author = currentProfile.value
+            val existing = _localStarterReelComments.value[reelId] ?: StarterMediaCatalog.starterReelComments(reelId)
+            val newComment = ReelComment(
+                id = "local_${UUID.randomUUID()}",
+                reelId = reelId,
+                authorId = currentUserId,
+                authorName = author?.displayName ?: "FriendBook User",
+                authorUsername = author?.username.orEmpty(),
+                authorAvatarUrl = author?.avatarUrl,
+                content = clean,
+                createdAt = Timestamp.now(),
+            )
+            _localStarterReelComments.value = _localStarterReelComments.value + (reelId to (existing + newComment))
+            return
+        }
+        viewModelScope.launch {
+            socialRepository.addReelComment(reelId, currentProfile.value, clean).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not add comment."
+            }
+        }
+    }
+
+    fun deleteReelComment(reelId: String, commentId: String) {
+        if (StarterMediaCatalog.isStarterId(reelId)) {
+            val existing = _localStarterReelComments.value[reelId] ?: StarterMediaCatalog.starterReelComments(reelId)
+            _localStarterReelComments.value = _localStarterReelComments.value + (reelId to existing.filterNot { it.id == commentId })
+            return
+        }
+        viewModelScope.launch {
+            socialRepository.deleteReelComment(reelId, commentId).onFailure {
+                _feedbackMessage.value = it.localizedMessage ?: "Could not delete comment."
+            }
+        }
+    }
+
+    fun toggleBookmark(itemId: String, itemType: String) {
+        val saved = bookmarks.value.any { it.itemId == itemId && it.itemType == itemType }
+        viewModelScope.launch {
+            socialRepository.toggleBookmark(itemId, itemType, saved).fold(
+                onSuccess = {
+                    _feedbackMessage.value = if (saved) "Removed from Saved" else "Saved!"
+                },
+                onFailure = {
+                    _feedbackMessage.value = it.localizedMessage ?: "Could not update bookmark."
+                },
+            )
         }
     }
 

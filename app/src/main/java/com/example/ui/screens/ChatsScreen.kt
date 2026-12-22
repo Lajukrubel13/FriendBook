@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,23 +25,27 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.Conversation
+import com.example.data.model.StoryNote
 import com.example.data.model.UserProfile
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.UserAvatar
@@ -62,17 +70,30 @@ import com.example.ui.localization.LocalStrings
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatsScreen(
+    myUserId: String,
+    currentProfile: UserProfile?,
+    stories: List<StoryNote>,
     conversations: List<Conversation>,
     friends: List<UserProfile>,
+    onBackToHome: () -> Unit,
     onConversationClick: (Conversation) -> Unit,
     onCreateGroup: (String, Uri?, List<String>) -> Unit,
+    onCreateStory: (String, String) -> Unit,
+    onStoryViewed: (String) -> Unit,
+    onDeleteStory: (String) -> Unit,
+    onMessageUserId: (String) -> Unit,
     onDiscoverClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    BackHandler { onBackToHome() }
+
     val strings = LocalStrings.current
-    var filterIndex by remember { mutableStateOf(0) }
+    var filterIndex by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
+    var searchVisible by remember { mutableStateOf(false) }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
+    var showCreateStory by remember { mutableStateOf(false) }
+    var activeStory by remember { mutableStateOf<StoryNote?>(null) }
 
     val filtered = conversations.filter { conv ->
         val matchesTab = when (filterIndex) {
@@ -86,46 +107,118 @@ fun ChatsScreen(
         matchesTab && matchesSearch
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { showCreateGroupSheet = true },
-                icon = { Icon(Icons.Rounded.GroupAdd, contentDescription = null) },
-                text = { Text(strings.newGroup) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("create_group_fab"),
-            )
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(bottom = innerPadding.calculateBottomPadding()),
-        ) {
-            Text(
-                text = strings.navChats,
-                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-            )
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text(strings.searchPlaceholder) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .testTag("chats_search_input"),
-            )
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentPadding = PaddingValues(bottom = 104.dp),
+    ) {
+        // Middle Reference Screen Header: "Stories" + circular dark Add button + New Group button
+        item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(start = 8.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBackToHome, modifier = Modifier.testTag("chats_back_home")) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                }
+                Text(
+                    text = strings.storiesTitle,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    onClick = { showCreateStory = true },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.size(38.dp).testTag("stories_header_add_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = strings.addStory,
+                            tint = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                IconButton(
+                    onClick = { showCreateGroupSheet = true },
+                    modifier = Modifier.testTag("create_group_fab"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GroupAdd,
+                        contentDescription = strings.newGroup,
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+            }
+        }
+
+        // Tall Vertical Rounded Story Cards Strip
+        item {
+            VerticalStoriesRow(
+                myProfile = currentProfile,
+                myUserId = myUserId,
+                stories = stories,
+                onAddStoryClick = { showCreateStory = true },
+                onStoryClick = { story ->
+                    activeStory = story
+                    onStoryViewed(story.id)
+                },
+            )
+            Spacer(Modifier.height(18.dp))
+        }
+
+        // "Messages" Section Header + expandable search icon
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = strings.navChats,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                )
+                IconButton(
+                    onClick = {
+                        searchVisible = !searchVisible
+                        if (!searchVisible) searchQuery = ""
+                    },
+                    modifier = Modifier.testTag("chats_search_toggle"),
+                ) {
+                    Icon(
+                        imageVector = if (searchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
+                        contentDescription = strings.searchPlaceholder,
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = searchVisible) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(strings.searchPlaceholder) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("chats_search_input"),
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 listOf(strings.filterAll, strings.filterUnread, strings.filterGroups).forEachIndexed { idx, label ->
@@ -137,8 +230,11 @@ fun ChatsScreen(
                     )
                 }
             }
+            Spacer(Modifier.height(4.dp))
+        }
 
-            if (filtered.isEmpty()) {
+        if (filtered.isEmpty()) {
+            item {
                 EmptyStateView(
                     illustrationRes = R.drawable.img_empty_messages,
                     title = strings.noConversationsTitle,
@@ -146,17 +242,32 @@ fun ChatsScreen(
                     actionLabel = strings.tabDiscover,
                     onAction = onDiscoverClick,
                 )
-            } else {
-                LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
-                    items(filtered, key = { it.id }) { conv ->
-                        ConversationListRow(
-                            conversation = conv,
-                            onClick = { onConversationClick(conv) },
-                        )
-                    }
-                }
+            }
+        } else {
+            items(filtered, key = { it.id }) { conv ->
+                ConversationListRow(
+                    conversation = conv,
+                    onClick = { onConversationClick(conv) },
+                )
             }
         }
+    }
+
+    if (showCreateStory) {
+        CreateStoryDialog(
+            onDismiss = { showCreateStory = false },
+            onSubmit = onCreateStory,
+        )
+    }
+
+    activeStory?.let { story ->
+        StoryViewerOverlay(
+            story = story,
+            myUserId = myUserId,
+            onClose = { activeStory = null },
+            onReply = { onMessageUserId(story.authorId) },
+            onDelete = { onDeleteStory(story.id) },
+        )
     }
 
     if (showCreateGroupSheet) {

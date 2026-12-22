@@ -194,6 +194,10 @@ service cloud.firestore {
              data.content is string && data.content.size() >= 1 && data.content.size() <= 1500 &&
              isOptString(data, 'mood', 40) &&
              data.styleKey in ['classic', 'ocean', 'sunset', 'emerald', 'midnight'] &&
+             isOptString(data, 'mediaUrl', 1500) &&
+             (!('mediaType' in data) || data.mediaType in ['none', 'image', 'video']) &&
+             isOptString(data, 'category', 40) &&
+             (!('hashtags' in data) || (data.hashtags is list && data.hashtags.size() <= 10)) &&
              data.likeUids is list && data.likeUids.size() <= 500 &&
              data.commentCount is int && data.commentCount >= 0 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -217,6 +221,42 @@ service cloud.firestore {
              data.text is string && data.text.size() >= 1 && data.text.size() <= 280 &&
              data.styleKey in ['ocean', 'sunset', 'emerald', 'midnight', 'rose'] &&
              data.viewerUids is list && data.viewerUids.size() <= 500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidReel(data) {
+      return data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             isOptString(data, 'authorName', 120) &&
+             isOptString(data, 'authorUsername', 60) &&
+             isOptString(data, 'authorAvatarUrl', 1000) &&
+             data.caption is string && data.caption.size() >= 1 && data.caption.size() <= 600 &&
+             isOptString(data, 'videoUrl', 1500) &&
+             isOptString(data, 'thumbnailUrl', 1500) &&
+             isOptString(data, 'audioTitle', 120) &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
+             (!('hashtags' in data) || (data.hashtags is list && data.hashtags.size() <= 10)) &&
+             data.styleKey in ['ocean', 'sunset', 'emerald', 'midnight', 'rose'] &&
+             data.likeUids is list && data.likeUids.size() <= 500 &&
+             data.commentCount is int && data.commentCount >= 0 &&
+             data.viewCount is int && data.viewCount >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidReelComment(data) {
+      return data.reelId is string && data.reelId.size() >= 1 && data.reelId.size() <= 128 &&
+             data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             isOptString(data, 'authorName', 120) &&
+             isOptString(data, 'authorUsername', 60) &&
+             isOptString(data, 'authorAvatarUrl', 1000) &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 600 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidBookmark(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128 &&
+             data.itemType in ['post', 'reel'] &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -253,6 +293,18 @@ service cloud.firestore {
                        incoming().keys().hasOnly(['blockerId', 'blockedId', 'displayName', 'username', 'avatarUrl', 'createdAt']) &&
                        isValidBlocked(incoming());
       allow delete: if isOwner(userId) && isValidId(blockedId);
+    }
+
+    // 2b. Private per-user saved bookmarks (posts & reels)
+    match /users/{userId}/bookmarks/{bookmarkId} {
+      allow get: if isOwner(userId) && isValidId(bookmarkId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(bookmarkId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'itemId', 'itemType', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'itemId', 'itemType', 'createdAt']) &&
+                       isValidBookmark(incoming());
+      allow delete: if isOwner(userId) && isValidId(bookmarkId);
     }
 
     // 3. Friend requests (deterministic pair ID prevents duplicates)
@@ -461,7 +513,7 @@ service cloud.firestore {
                        incoming().likeUids.size() == 0 &&
                        incoming().commentCount == 0 &&
                        incoming().keys().hasAll(['authorId', 'content', 'styleKey', 'likeUids', 'commentCount', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorAvatarUrl', 'content', 'mood', 'styleKey', 'likeUids', 'commentCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorAvatarUrl', 'content', 'mood', 'styleKey', 'mediaUrl', 'mediaType', 'category', 'hashtags', 'likeUids', 'commentCount', 'createdAt', 'updatedAt']) &&
                        isValidPost(incoming());
 
       allow update: if isSignedIn() && isValidId(postId) &&
@@ -470,7 +522,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        (
                          (request.auth.uid == existing().authorId &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['content', 'mood', 'styleKey', 'updatedAt'])) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['content', 'mood', 'styleKey', 'mediaUrl', 'mediaType', 'category', 'hashtags', 'updatedAt'])) ||
                          (incoming().diff(existing()).affectedKeys().hasOnly(['likeUids', 'updatedAt']) &&
                            incoming().likeUids.toSet().difference(existing().likeUids.toSet()).hasOnly([request.auth.uid]) &&
                            existing().likeUids.toSet().difference(incoming().likeUids.toSet()).hasOnly([request.auth.uid])) ||
@@ -515,6 +567,53 @@ service cloud.firestore {
                        existing().viewerUids.toSet().difference(incoming().viewerUids.toSet()).size() == 0;
 
       allow delete: if isSignedIn() && isValidId(storyId) && existing().authorId == request.auth.uid;
+    }
+
+    // 11. Reels & Short Videos
+    match /reels/{reelId} {
+      allow get: if isSignedIn() && isValidId(reelId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() && isValidId(reelId) &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().likeUids.size() == 0 &&
+                       incoming().commentCount == 0 &&
+                       incoming().viewCount == 0 &&
+                       incoming().keys().hasAll(['authorId', 'caption', 'category', 'styleKey', 'likeUids', 'commentCount', 'viewCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorUsername', 'authorAvatarUrl', 'caption', 'videoUrl', 'thumbnailUrl', 'audioTitle', 'category', 'hashtags', 'styleKey', 'likeUids', 'commentCount', 'viewCount', 'createdAt', 'updatedAt']) &&
+                       isValidReel(incoming());
+
+      allow update: if isSignedIn() && isValidId(reelId) &&
+                       isValidReel(incoming()) &&
+                       incoming().authorId == existing().authorId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (request.auth.uid == existing().authorId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'audioTitle', 'category', 'hashtags', 'styleKey', 'updatedAt'])) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['likeUids', 'updatedAt']) &&
+                           incoming().likeUids.toSet().difference(existing().likeUids.toSet()).hasOnly([request.auth.uid]) &&
+                           existing().likeUids.toSet().difference(incoming().likeUids.toSet()).hasOnly([request.auth.uid])) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']) &&
+                           (incoming().commentCount == existing().commentCount + 1 || incoming().commentCount == existing().commentCount - 1)) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'updatedAt']) &&
+                           incoming().viewCount == existing().viewCount + 1)
+                       );
+
+      allow delete: if isSignedIn() && isValidId(reelId) && existing().authorId == request.auth.uid;
+
+      match /comments/{commentId} {
+        allow get: if isSignedIn() && isValidId(reelId) && isValidId(commentId);
+        allow list: if isSignedIn() && isValidId(reelId);
+
+        allow create: if isSignedIn() && isValidId(reelId) && isValidId(commentId) &&
+                         incoming().reelId == reelId &&
+                         incoming().authorId == request.auth.uid &&
+                         incoming().keys().hasAll(['reelId', 'authorId', 'content', 'createdAt']) &&
+                         incoming().keys().hasOnly(['reelId', 'authorId', 'authorName', 'authorUsername', 'authorAvatarUrl', 'content', 'createdAt']) &&
+                         isValidReelComment(incoming());
+
+        allow delete: if isSignedIn() && isValidId(reelId) && isValidId(commentId) && existing().authorId == request.auth.uid;
+      }
     }
   }
 }

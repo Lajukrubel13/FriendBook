@@ -15,6 +15,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,32 +27,48 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -66,12 +84,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -93,14 +116,19 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallOverlayScreen
 import com.example.ui.screens.ChatThreadScreen
 import com.example.ui.screens.ChatsScreen
-import com.example.ui.screens.FriendsScreen
+import com.example.ui.screens.CreatePostDialog
+import com.example.ui.screens.CreateReelDialog
+import com.example.ui.screens.CreateStoryDialog
+import com.example.ui.screens.ExploreScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.ReelsViewerDialog
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.attemptAutoSignIn
-import com.example.ui.theme.FriendBluePrimary
+import com.example.ui.theme.FriendBookBrandGradientColors
 import com.example.ui.theme.FriendBookTheme
+import com.example.ui.theme.friendBookBrandBrush
 import com.example.ui.viewmodel.FriendBookViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -224,7 +252,7 @@ private fun FriendBookAppGate(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(FriendBluePrimary),
+                            .background(Brush.verticalGradient(FriendBookBrandGradientColors)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
@@ -292,6 +320,7 @@ private fun FriendBookAppGate(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AuthenticatedFriendBookApp(
     userId: String,
@@ -354,9 +383,22 @@ private fun AuthenticatedFriendBookApp(
     val groupMembersMap by vm.groupMembers.collectAsStateWithLifecycle()
     val isRecordingVoice by vm.isRecordingVoice.collectAsStateWithLifecycle()
     val posts by vm.posts.collectAsStateWithLifecycle()
+    val reels by vm.reels.collectAsStateWithLifecycle()
     val stories by vm.stories.collectAsStateWithLifecycle()
+    val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
+    val trendingHashtags by vm.trendingHashtags.collectAsStateWithLifecycle()
     val activePostComments by vm.activePostComments.collectAsStateWithLifecycle()
+    val activeReelComments by vm.activeReelComments.collectAsStateWithLifecycle()
     val suggestedUsers by vm.suggestedUsers.collectAsStateWithLifecycle()
+    val isRefreshingSocial by vm.isRefreshingSocial.collectAsStateWithLifecycle()
+    val isLoadingMoreReels by vm.isLoadingMoreReels.collectAsStateWithLifecycle()
+
+    val bookmarkedPostIds = remember(bookmarks) {
+        bookmarks.filter { it.itemType == "post" }.map { it.itemId }.toSet()
+    }
+    val bookmarkedReelIds = remember(bookmarks) {
+        bookmarks.filter { it.itemType == "reel" }.map { it.itemId }.toSet()
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -396,12 +438,19 @@ private fun AuthenticatedFriendBookApp(
     }
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var exploreInitialSection by remember { mutableIntStateOf(0) }
     var friendsInitialTab by remember { mutableIntStateOf(0) }
+    var pendingExploreHashtag by remember { mutableStateOf<String?>(null) }
     var notificationsInitialTab by remember { mutableIntStateOf(0) }
     var notificationsNavToken by remember { mutableIntStateOf(0) }
     var openConversationId by remember { mutableStateOf<String?>(null) }
     var pendingOpenConversationId by remember { mutableStateOf<String?>(null) }
     var showSettingsScreen by remember { mutableStateOf(false) }
+    var showQuickCreateSheet by remember { mutableStateOf(false) }
+    var showQuickCreatePostDialog by remember { mutableStateOf(false) }
+    var showQuickCreateStoryDialog by remember { mutableStateOf(false) }
+    var showQuickCreateReelDialog by remember { mutableStateOf(false) }
+    var reelsViewerStartIndex by remember { mutableStateOf<Int?>(null) }
 
     val handleNotificationNavigation: (String, String?) -> Unit = { type, refId ->
         showSettingsScreen = false
@@ -409,12 +458,14 @@ private fun AuthenticatedFriendBookApp(
             "friend_request" -> {
                 openConversationId = null
                 pendingOpenConversationId = null
+                exploreInitialSection = 4
                 friendsInitialTab = 1
                 selectedTab = 2
             }
             "friend_accepted" -> {
                 openConversationId = null
                 pendingOpenConversationId = null
+                exploreInitialSection = 4
                 friendsInitialTab = 0
                 selectedTab = 2
             }
@@ -469,7 +520,7 @@ private fun AuthenticatedFriendBookApp(
     val navItems = listOf(
         NavTabItem(strings.navHome, Icons.Rounded.Home, Icons.Outlined.Home, 0, "nav_home"),
         NavTabItem(strings.navChats, Icons.Rounded.ChatBubble, Icons.Outlined.ChatBubbleOutline, unreadChats, "nav_chats"),
-        NavTabItem(strings.navFriends, Icons.Rounded.People, Icons.Outlined.PeopleOutline, incomingRequests.size, "nav_friends"),
+        NavTabItem(strings.navExplore, Icons.Rounded.Explore, Icons.Outlined.Explore, incomingRequests.size, "nav_friends"),
         NavTabItem(strings.navNotifications, Icons.Rounded.Notifications, Icons.Outlined.Notifications, unreadNotifications, "nav_notifications"),
         NavTabItem(strings.navProfile, Icons.Rounded.Person, Icons.Outlined.PersonOutline, 0, "nav_profile"),
     )
@@ -493,6 +544,7 @@ private fun AuthenticatedFriendBookApp(
                     onTestConnection = vm::testConnection,
                     onOpenBlockedUsers = {
                         showSettingsScreen = false
+                        exploreInitialSection = 4
                         friendsInitialTab = 4
                         selectedTab = 2
                     },
@@ -549,29 +601,24 @@ private fun AuthenticatedFriendBookApp(
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         bottomBar = {
                             if (!useRail) {
-                                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                                    navItems.forEachIndexed { idx, item ->
-                                        val selected = selectedTab == idx
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { selectedTab = idx },
-                                            icon = {
-                                                BadgedBox(badge = {
-                                                    if (item.badgeCount > 0) {
-                                                        Badge { Text(item.badgeCount.coerceAtMost(99).toString()) }
-                                                    }
-                                                }) {
-                                                    Icon(
-                                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                                        contentDescription = item.label,
-                                                    )
-                                                }
-                                            },
-                                            label = { Text(item.label, maxLines = 1) },
-                                            modifier = Modifier.testTag(item.tag),
-                                        )
-                                    }
-                                }
+                                GradientPlusBottomBar(
+                                    selectedTab = selectedTab,
+                                    unreadNotifications = unreadNotifications,
+                                    incomingRequests = incomingRequests.size,
+                                    homeLabel = strings.navHome,
+                                    exploreLabel = strings.navExplore,
+                                    alertsLabel = strings.navNotifications,
+                                    profileLabel = strings.navProfile,
+                                    createLabel = strings.createPost,
+                                    onSelectHome = { selectedTab = 0 },
+                                    onSelectExplore = {
+                                        exploreInitialSection = 0
+                                        selectedTab = 2
+                                    },
+                                    onCreateClick = { showQuickCreateSheet = true },
+                                    onSelectAlerts = { selectedTab = 3 },
+                                    onSelectProfile = { selectedTab = 4 },
+                                )
                             }
                         },
                     ) { innerPadding ->
@@ -593,10 +640,20 @@ private fun AuthenticatedFriendBookApp(
                                         NavigationRailItem(
                                             selected = selected,
                                             onClick = { selectedTab = idx },
+                                            colors = androidx.compose.material3.NavigationRailItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            ),
                                             icon = {
                                                 BadgedBox(badge = {
                                                     if (item.badgeCount > 0) {
-                                                        Badge { Text(item.badgeCount.coerceAtMost(99).toString()) }
+                                                        Badge(
+                                                            containerColor = MaterialTheme.colorScheme.secondary,
+                                                            contentColor = MaterialTheme.colorScheme.onSecondary,
+                                                        ) { Text(item.badgeCount.coerceAtMost(99).toString()) }
                                                     }
                                                 }) {
                                                     Icon(
@@ -615,7 +672,7 @@ private fun AuthenticatedFriendBookApp(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
-                                    .statusBarsPadding(),
+                                    .then(if (selectedTab != 4) Modifier.statusBarsPadding() else Modifier),
                             ) {
                                 OfflineBanner(isOffline = !isOnlineNetwork)
                                 when (selectedTab) {
@@ -623,14 +680,29 @@ private fun AuthenticatedFriendBookApp(
                                         myUserId = userId,
                                         currentProfile = currentProfile,
                                         friends = friends,
+                                        suggestedUsers = suggestedUsers,
                                         conversations = conversations,
                                         posts = posts,
+                                        reels = reels,
                                         stories = stories,
+                                        bookmarkedPostIds = bookmarkedPostIds,
                                         activePostComments = activePostComments,
                                         unreadNotificationCount = unreadNotifications,
+                                        unreadChatsCount = unreadChats,
                                         isRealtimeConnected = isRealtimeConnected,
-                                        onSearchClick = { friendsInitialTab = 3; selectedTab = 2 },
+                                        isRefreshing = isRefreshingSocial,
+                                        onRefresh = vm::refreshSocialFeed,
+                                        onSearchClick = {
+                                            exploreInitialSection = 0
+                                            selectedTab = 2
+                                        },
+                                        onHashtagClick = { tag ->
+                                            pendingExploreHashtag = tag
+                                            exploreInitialSection = 0
+                                            selectedTab = 2
+                                        },
                                         onNotificationsClick = { selectedTab = 3 },
+                                        onMessagesClick = { selectedTab = 1 },
                                         onSettingsClick = { showSettingsScreen = true },
                                         onProfileClick = { selectedTab = 4 },
                                         onFriendClick = { f ->
@@ -638,12 +710,16 @@ private fun AuthenticatedFriendBookApp(
                                                 openConversationId = cid
                                             }
                                         },
+                                        onSendFriendRequest = vm::sendFriendRequest,
                                         onConversationClick = { conv ->
                                             openConversationId = conv.id
                                         },
-                                        onCreatePost = vm::createPost,
+                                        onCreatePost = { content, mood, style, mediaUrl, mediaType, category ->
+                                            vm.createPost(content, mood, style, mediaUrl, mediaType, category)
+                                        },
                                         onDeletePost = vm::deletePost,
                                         onTogglePostLike = vm::togglePostLike,
+                                        onTogglePostBookmark = { id -> vm.toggleBookmark(id, "post") },
                                         onOpenComments = vm::openPostComments,
                                         onAddComment = vm::addComment,
                                         onDeleteComment = vm::deleteComment,
@@ -653,22 +729,52 @@ private fun AuthenticatedFriendBookApp(
                                         onCreateStory = vm::createStory,
                                         onStoryViewed = vm::markStoryViewed,
                                         onDeleteStory = vm::deleteStory,
+                                        onCreateReelClick = { showQuickCreateReelDialog = true },
+                                        onOpenReelsViewer = { idx -> reelsViewerStartIndex = idx },
+                                        onExploreClick = {
+                                            exploreInitialSection = 0
+                                            selectedTab = 2
+                                        },
+                                        isLoadingMoreReels = isLoadingMoreReels,
+                                        onLoadMoreReels = vm::loadMoreReels,
                                     )
                                     1 -> ChatsScreen(
+                                        myUserId = userId,
+                                        currentProfile = currentProfile,
+                                        stories = stories,
                                         conversations = conversations,
                                         friends = friends,
+                                        onBackToHome = { selectedTab = 0 },
                                         onConversationClick = { conv ->
                                             openConversationId = conv.id
+                                        },
+                                        onCreateStory = vm::createStory,
+                                        onStoryViewed = vm::markStoryViewed,
+                                        onDeleteStory = vm::deleteStory,
+                                        onMessageUserId = { targetUid ->
+                                            vm.openDirectChat(targetUid) { cid -> openConversationId = cid }
                                         },
                                         onCreateGroup = { name, photoUri, memberIds ->
                                             vm.createGroup(name, photoUri, memberIds) { created ->
                                                 openConversationId = created.id
                                             }
                                         },
-                                        onDiscoverClick = { friendsInitialTab = 3; selectedTab = 2 },
+                                        onDiscoverClick = {
+                                            exploreInitialSection = 4
+                                            friendsInitialTab = 3
+                                            selectedTab = 2
+                                        },
                                     )
-                                    2 -> FriendsScreen(
-                                        initialTab = friendsInitialTab,
+                                    2 -> ExploreScreen(
+                                        myUserId = userId,
+                                        initialSection = exploreInitialSection,
+                                        initialFriendsTab = friendsInitialTab,
+                                        initialHashtag = pendingExploreHashtag,
+                                        posts = posts,
+                                        reels = reels,
+                                        trendingHashtags = trendingHashtags,
+                                        bookmarkedPostIds = bookmarkedPostIds,
+                                        activePostComments = activePostComments,
                                         friends = friends,
                                         incomingRequests = incomingRequests,
                                         sentRequests = sentRequests,
@@ -676,7 +782,10 @@ private fun AuthenticatedFriendBookApp(
                                         searchResults = searchResults,
                                         suggestedUsers = suggestedUsers,
                                         isSearching = isSearching,
-                                        onSearchQuery = { query -> vm.searchUsers(query) },
+                                        isRefreshing = isRefreshingSocial,
+                                        onRefresh = vm::refreshSocialFeed,
+                                        onConsumeHashtag = { pendingExploreHashtag = null },
+                                        onSearchUsers = { query -> vm.searchUsers(query) },
                                         onSendRequest = vm::sendFriendRequest,
                                         onAcceptRequest = vm::acceptFriendRequest,
                                         onRejectRequest = vm::rejectFriendRequest,
@@ -684,11 +793,24 @@ private fun AuthenticatedFriendBookApp(
                                         onMessageUser = { user ->
                                             vm.openDirectChat(user.effectiveId) { cid -> openConversationId = cid }
                                         },
+                                        onMessageUserId = { targetUid ->
+                                            vm.openDirectChat(targetUid) { cid -> openConversationId = cid }
+                                        },
                                         onCallUser = { peer, type -> vm.startCall(peer, null, type) },
                                         onRemoveFriend = vm::removeFriend,
                                         onBlockUser = vm::blockUser,
                                         onUnblockUser = vm::unblockUser,
                                         onReportUser = vm::reportUser,
+                                        onTogglePostLike = vm::togglePostLike,
+                                        onTogglePostBookmark = { id -> vm.toggleBookmark(id, "post") },
+                                        onDeletePost = vm::deletePost,
+                                        onOpenPostComments = vm::openPostComments,
+                                        onAddPostComment = vm::addComment,
+                                        onDeletePostComment = vm::deleteComment,
+                                        onCreateReelClick = { showQuickCreateReelDialog = true },
+                                        onOpenReelsViewer = { idx -> reelsViewerStartIndex = idx },
+                                        isLoadingMoreReels = isLoadingMoreReels,
+                                        onLoadMoreReels = vm::loadMoreReels,
                                     )
                                     3 -> NotificationsScreen(
                                         myUserId = userId,
@@ -704,10 +826,25 @@ private fun AuthenticatedFriendBookApp(
                                         navToken = notificationsNavToken,
                                     )
                                     4 -> ProfileScreen(
+                                        myUserId = userId,
                                         profile = currentProfile,
                                         email = userEmail,
+                                        friendsCount = friends.size,
+                                        myPosts = posts.filter { it.authorId == userId },
+                                        myReels = reels.filter { it.authorId == userId },
+                                        myStories = stories.filter { it.authorId == userId },
+                                        savedPosts = posts.filter { it.id in bookmarkedPostIds },
+                                        savedReels = reels.filter { it.id in bookmarkedReelIds },
                                         onUploadPhoto = vm::onPickProfilePhoto,
                                         onSaveProfile = vm::saveProfile,
+                                        onCreateStory = vm::createStory,
+                                        onDeleteStory = vm::deleteStory,
+                                        onDeletePost = vm::deletePost,
+                                        onCreateReelClick = { showQuickCreateReelDialog = true },
+                                        onOpenReel = { reel ->
+                                            val idx = reels.indexOfFirst { it.id == reel.id }
+                                            if (idx >= 0) reelsViewerStartIndex = idx
+                                        },
                                         onOpenSettings = { showSettingsScreen = true },
                                         onLogout = triggerSignOut,
                                     )
@@ -716,6 +853,150 @@ private fun AuthenticatedFriendBookApp(
                         }
                     }
                 }
+            }
+        }
+
+        if (showQuickCreateSheet) {
+            ModalBottomSheet(
+                onDismissRequest = { showQuickCreateSheet = false },
+                containerColor = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = strings.appTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                    QuickCreateSheetRow(
+                        icon = Icons.Rounded.Edit,
+                        label = strings.createPost,
+                        useGradient = true,
+                        testTag = "quick_create_post",
+                        onClick = {
+                            showQuickCreateSheet = false
+                            showQuickCreatePostDialog = true
+                        },
+                    )
+                    QuickCreateSheetRow(
+                        icon = Icons.Rounded.VideoLibrary,
+                        label = strings.createReel,
+                        useGradient = true,
+                        testTag = "quick_create_reel",
+                        onClick = {
+                            showQuickCreateSheet = false
+                            showQuickCreateReelDialog = true
+                        },
+                    )
+                    QuickCreateSheetRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = strings.addStory,
+                        useGradient = true,
+                        testTag = "quick_create_story",
+                        onClick = {
+                            showQuickCreateSheet = false
+                            showQuickCreateStoryDialog = true
+                        },
+                    )
+                    QuickCreateSheetRow(
+                        icon = Icons.Rounded.ChatBubble,
+                        label = strings.navChats,
+                        badgeCount = unreadChats,
+                        testTag = "quick_open_chats",
+                        onClick = {
+                            showQuickCreateSheet = false
+                            selectedTab = 1
+                        },
+                    )
+                    QuickCreateSheetRow(
+                        icon = Icons.Rounded.People,
+                        label = strings.tabDiscover,
+                        badgeCount = incomingRequests.size,
+                        testTag = "quick_find_friends",
+                        onClick = {
+                            showQuickCreateSheet = false
+                            exploreInitialSection = 4
+                            friendsInitialTab = 3
+                            selectedTab = 2
+                        },
+                    )
+                    QuickCreateSheetRow(
+                        icon = Icons.Rounded.Settings,
+                        label = strings.settings,
+                        testTag = "quick_open_settings",
+                        onClick = {
+                            showQuickCreateSheet = false
+                            showSettingsScreen = true
+                        },
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+        }
+
+        if (showQuickCreatePostDialog) {
+            CreatePostDialog(
+                onDismiss = { showQuickCreatePostDialog = false },
+                onSubmit = { content, mood, style, mediaUrl, mediaType, category ->
+                    vm.createPost(content, mood, style, mediaUrl, mediaType, category)
+                },
+            )
+        }
+
+        if (showQuickCreateReelDialog) {
+            CreateReelDialog(
+                onDismiss = { showQuickCreateReelDialog = false },
+                onSubmit = { caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey ->
+                    vm.createReel(caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey)
+                },
+            )
+        }
+
+        if (showQuickCreateStoryDialog) {
+            CreateStoryDialog(
+                onDismiss = { showQuickCreateStoryDialog = false },
+                onSubmit = { text, style ->
+                    vm.createStory(text, style)
+                },
+            )
+        }
+
+        reelsViewerStartIndex?.let { startIndex ->
+            if (reels.isNotEmpty()) {
+                ReelsViewerDialog(
+                    reels = reels,
+                    initialIndex = startIndex.coerceIn(0, reels.lastIndex),
+                    myUserId = userId,
+                    bookmarkedReelIds = bookmarkedReelIds,
+                    activeReelComments = activeReelComments,
+                    onClose = {
+                        reelsViewerStartIndex = null
+                        vm.openReelComments(null)
+                    },
+                    onToggleLike = vm::toggleReelLike,
+                    onToggleBookmark = { id -> vm.toggleBookmark(id, "reel") },
+                    onOpenComments = vm::openReelComments,
+                    onAddComment = vm::addReelComment,
+                    onDeleteComment = vm::deleteReelComment,
+                    onMessageAuthor = { uid ->
+                        reelsViewerStartIndex = null
+                        vm.openReelComments(null)
+                        vm.openDirectChat(uid) { cid -> openConversationId = cid }
+                    },
+                    onDeleteReel = vm::deleteReel,
+                    onReelViewed = vm::incrementReelView,
+                    onCreateReelClick = { showQuickCreateReelDialog = true },
+                    isLoadingMoreReels = isLoadingMoreReels,
+                    onLoadMoreReels = vm::loadMoreReels,
+                )
+            } else {
+                reelsViewerStartIndex = null
             }
         }
 
@@ -734,6 +1015,244 @@ private fun AuthenticatedFriendBookApp(
                 onAttachSink = vm::attachVideoSink,
                 onDetachSink = vm::detachVideoSink,
             )
+        }
+    }
+}
+
+@Composable
+private fun GradientPlusBottomBar(
+    selectedTab: Int,
+    unreadNotifications: Int,
+    incomingRequests: Int,
+    homeLabel: String,
+    exploreLabel: String,
+    alertsLabel: String,
+    profileLabel: String,
+    createLabel: String,
+    onSelectHome: () -> Unit,
+    onSelectExplore: () -> Unit,
+    onCreateClick: () -> Unit,
+    onSelectAlerts: () -> Unit,
+    onSelectProfile: () -> Unit,
+) {
+    val barColor = MaterialTheme.colorScheme.surface
+    Box(
+        modifier = Modifier
+            .fillMaxWidth(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Surface(
+            color = barColor,
+            tonalElevation = 0.dp,
+            shadowElevation = 12.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.navigationBarsPadding()) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(66.dp)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    BottomBarSlot(
+                        label = homeLabel,
+                        selected = selectedTab == 0,
+                        selectedIcon = Icons.Rounded.Home,
+                        unselectedIcon = Icons.Outlined.Home,
+                        badgeCount = 0,
+                        tag = "nav_home",
+                        onClick = onSelectHome,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BottomBarSlot(
+                        label = exploreLabel,
+                        selected = selectedTab == 2,
+                        selectedIcon = Icons.Rounded.Explore,
+                        unselectedIcon = Icons.Outlined.Explore,
+                        badgeCount = incomingRequests,
+                        tag = "nav_friends",
+                        onClick = onSelectExplore,
+                        modifier = Modifier.weight(1f),
+                    )
+                    // Center gap reserved for the floating gradient + button
+                    Spacer(Modifier.width(68.dp))
+                    BottomBarSlot(
+                        label = alertsLabel,
+                        selected = selectedTab == 3,
+                        selectedIcon = Icons.Rounded.Notifications,
+                        unselectedIcon = Icons.Outlined.Notifications,
+                        badgeCount = unreadNotifications,
+                        tag = "nav_notifications",
+                        onClick = onSelectAlerts,
+                        modifier = Modifier.weight(1f),
+                    )
+                    BottomBarSlot(
+                        label = profileLabel,
+                        selected = selectedTab == 4,
+                        selectedIcon = Icons.Rounded.Person,
+                        unselectedIcon = Icons.Outlined.PersonOutline,
+                        badgeCount = 0,
+                        tag = "nav_profile",
+                        onClick = onSelectProfile,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        // Floating raised circular gradient '+' button matching reference design
+        Box(
+            modifier = Modifier
+                .offset(y = (-16).dp)
+                .size(58.dp)
+                .shadow(
+                    elevation = 10.dp,
+                    shape = CircleShape,
+                    ambientColor = Color(0xFFEC2F6E).copy(alpha = 0.45f),
+                    spotColor = Color(0xFFEC2F6E).copy(alpha = 0.55f),
+                )
+                .clip(CircleShape)
+                .background(friendBookBrandBrush())
+                .border(3.dp, barColor, CircleShape)
+                .clickable(onClick = onCreateClick)
+                .testTag("nav_create_plus"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = createLabel,
+                tint = Color.White,
+                modifier = Modifier.size(30.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BottomBarSlot(
+    label: String,
+    selected: Boolean,
+    selectedIcon: ImageVector,
+    unselectedIcon: ImageVector,
+    badgeCount: Int,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = if (selected) activeColor else inactiveColor
+
+    Column(
+        modifier = modifier
+            .height(56.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        BadgedBox(
+            badge = {
+                if (badgeCount > 0) {
+                    Badge(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary,
+                    ) {
+                        Text(
+                            text = badgeCount.coerceAtMost(99).toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                        )
+                    }
+                }
+            },
+        ) {
+            Icon(
+                imageVector = if (selected) selectedIcon else unselectedIcon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(24.dp),
+            )
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 11.sp,
+            ),
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun QuickCreateSheetRow(
+    icon: ImageVector,
+    label: String,
+    badgeCount: Int = 0,
+    useGradient: Boolean = false,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .then(
+                        if (useGradient) Modifier.background(friendBookBrandBrush())
+                        else Modifier.background(MaterialTheme.colorScheme.primaryContainer)
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (useGradient) Color.White else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            if (badgeCount > 0) {
+                Badge(
+                    containerColor = MaterialTheme.colorScheme.secondary,
+                    contentColor = MaterialTheme.colorScheme.onSecondary,
+                ) {
+                    Text(badgeCount.coerceAtMost(99).toString())
+                }
+            }
         }
     }
 }

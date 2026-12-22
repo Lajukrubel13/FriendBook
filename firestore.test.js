@@ -357,3 +357,87 @@ test("Social feed posts, comments, stories & message reactions enforce ownership
     })
   );
 });
+
+test("Reels, reel comments, media posts, and private bookmarks enforce ownership and safe counters", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = past();
+
+  await assertFails(unauthDb.collection("reels").get());
+
+  // Media post with image URL, category, hashtags
+  await assertSucceeds(
+    aliceDb.collection("posts").doc("p_media").set({
+      authorId: ALICE,
+      authorName: "Alice",
+      authorUsername: "alice",
+      content: "Golden hour #travel #sunset",
+      styleKey: "classic",
+      mediaUrl: "https://example.com/photo.jpg",
+      mediaType: "image",
+      category: "Travel",
+      hashtags: ["travel", "sunset"],
+      likeUids: [],
+      commentCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Reel creation
+  await assertSucceeds(
+    aliceDb.collection("reels").doc("r1").set({
+      authorId: ALICE,
+      authorName: "Alice",
+      authorUsername: "alice",
+      caption: "Fun clip #comedy #viral",
+      videoUrl: "https://example.com/video.mp4",
+      category: "Comedy",
+      hashtags: ["comedy", "viral"],
+      styleKey: "sunset",
+      likeUids: [],
+      commentCount: 0,
+      viewCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Bob can like self-only, increment viewCount by 1, and comment
+  await assertSucceeds(bobDb.collection("reels").doc("r1").update({ likeUids: [BOB], updatedAt: past() }));
+  await assertFails(bobDb.collection("reels").doc("r1").update({ likeUids: [BOB, ALICE], updatedAt: past() }));
+  await assertSucceeds(bobDb.collection("reels").doc("r1").update({ viewCount: 1, updatedAt: past() }));
+  await assertFails(bobDb.collection("reels").doc("r1").update({ viewCount: 99, updatedAt: past() }));
+  await assertFails(bobDb.collection("reels").doc("r1").delete());
+
+  await assertSucceeds(
+    bobDb.collection("reels").doc("r1").collection("comments").doc("rc1").set({
+      reelId: "r1",
+      authorId: BOB,
+      authorName: "Bob",
+      content: "Awesome reel!",
+      createdAt: past(),
+    })
+  );
+  await assertSucceeds(bobDb.collection("reels").doc("r1").update({ commentCount: 1, updatedAt: past() }));
+
+  // Private bookmarks: Alice owns hers; Bob cannot read/write Alice's
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE).collection("bookmarks").doc("reel_r1").set({
+      userId: ALICE,
+      itemId: "r1",
+      itemType: "reel",
+      createdAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE).collection("bookmarks").doc("reel_r1").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE).collection("bookmarks").doc("post_p1").set({
+      userId: BOB,
+      itemId: "p1",
+      itemType: "post",
+      createdAt: now,
+    })
+  );
+});

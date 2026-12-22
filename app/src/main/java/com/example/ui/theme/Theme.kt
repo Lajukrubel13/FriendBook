@@ -18,7 +18,10 @@ private val FriendBookLightColorScheme = lightColorScheme(
     onSecondary = FriendSkyOnSecondary,
     secondaryContainer = FriendSkySecondaryContainer,
     onSecondaryContainer = FriendSkyOnSecondaryContainer,
-    tertiary = FriendEmeraldOnline,
+    tertiary = FriendVioletTertiary,
+    onTertiary = FriendVioletOnTertiary,
+    tertiaryContainer = FriendVioletTertiaryContainer,
+    onTertiaryContainer = FriendVioletOnTertiaryContainer,
     error = FriendRoseDanger,
     background = LightBackground,
     onBackground = LightOnBackground,
@@ -43,7 +46,7 @@ private val FriendBookDarkColorScheme = darkColorScheme(
     onSecondary = FriendSkyDarkOnSecondary,
     secondaryContainer = FriendSkyDarkSecondaryContainer,
     onSecondaryContainer = FriendSkyDarkOnSecondaryContainer,
-    tertiary = FriendEmeraldOnline,
+    tertiary = FriendVioletDarkTertiary,
     error = FriendRoseDanger,
     background = DarkBackground,
     onBackground = DarkOnBackground,
@@ -60,9 +63,9 @@ private val FriendBookDarkColorScheme = darkColorScheme(
 )
 
 val FriendBookShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )
 

@@ -49,8 +49,8 @@ import com.example.data.model.ConnectionCheckResult
 import com.example.ui.localization.LocalStrings
 import com.example.ui.theme.FriendAmberWarning
 import com.example.ui.theme.FriendBluePrimary
+import com.example.ui.theme.FriendBookBrandGradientColors
 import com.example.ui.theme.FriendEmeraldOnline
-import com.example.ui.theme.FriendSkySecondary
 
 @Composable
 fun FriendBookLogoMark(
@@ -106,7 +106,7 @@ fun UserAvatar(
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
-                            colors = listOf(FriendBluePrimary, FriendSkySecondary)
+                            colors = FriendBookBrandGradientColors
                         )
                     ),
                 contentAlignment = Alignment.Center,

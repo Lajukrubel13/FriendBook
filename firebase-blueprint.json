@@ -203,6 +203,10 @@
         "content": { "type": "string" },
         "mood": { "type": "string" },
         "styleKey": { "type": "string", "enum": ["classic", "ocean", "sunset", "emerald", "midnight"] },
+        "mediaUrl": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video"] },
+        "category": { "type": "string" },
+        "hashtags": { "type": "array" },
         "likeUids": { "type": "array" },
         "commentCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -239,11 +243,63 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["authorId", "text", "styleKey", "viewerUids", "createdAt"]
+    },
+    "ReelItem": {
+      "title": "ReelItem",
+      "description": "Short vertical video or animated gradient reel with likes, comments, views, and category.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "caption": { "type": "string" },
+        "videoUrl": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "audioTitle": { "type": "string" },
+        "category": { "type": "string" },
+        "hashtags": { "type": "array" },
+        "styleKey": { "type": "string", "enum": ["ocean", "sunset", "emerald", "midnight", "rose"] },
+        "likeUids": { "type": "array" },
+        "commentCount": { "type": "integer" },
+        "viewCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "caption", "category", "styleKey", "likeUids", "commentCount", "viewCount", "createdAt", "updatedAt"]
+    },
+    "ReelComment": {
+      "title": "ReelComment",
+      "description": "Comment under a reel.",
+      "type": "object",
+      "properties": {
+        "reelId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatarUrl": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reelId", "authorId", "content", "createdAt"]
+    },
+    "SavedBookmark": {
+      "title": "SavedBookmark",
+      "description": "User-private bookmark for a saved post or reel.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "itemId": { "type": "string" },
+        "itemType": { "type": "string", "enum": ["post", "reel"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "itemId", "itemType", "createdAt"]
     }
   },
   "firestore": {
     "/profiles/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Discoverable non-PII user profiles." },
     "/users/{userId}/blocked/{blockedId}": { "schema": { "$ref": "#/entities/BlockedUser" }, "description": "Private user block list." },
+    "/users/{userId}/bookmarks/{bookmarkId}": { "schema": { "$ref": "#/entities/SavedBookmark" }, "description": "Private saved posts and reels." },
     "/friend_requests/{requestId}": { "schema": { "$ref": "#/entities/FriendRequest" }, "description": "Pending and historical friend requests." },
     "/friendships/{friendshipId}": { "schema": { "$ref": "#/entities/Friendship" }, "description": "Mutual friendships." },
     "/conversations/{conversationId}": { "schema": { "$ref": "#/entities/Conversation" }, "description": "1:1 and group conversations." },
@@ -255,6 +311,8 @@
     "/reports/{reportId}": { "schema": { "$ref": "#/entities/UserReport" }, "description": "User safety reports." },
     "/posts/{postId}": { "schema": { "$ref": "#/entities/SocialPost" }, "description": "Social feed posts." },
     "/posts/{postId}/comments/{commentId}": { "schema": { "$ref": "#/entities/PostComment" }, "description": "Comments on social feed posts." },
-    "/stories/{storyId}": { "schema": { "$ref": "#/entities/StoryNote" }, "description": "24-hour story notes." }
+    "/stories/{storyId}": { "schema": { "$ref": "#/entities/StoryNote" }, "description": "24-hour story notes." },
+    "/reels/{reelId}": { "schema": { "$ref": "#/entities/ReelItem" }, "description": "Short vertical reels and videos." },
+    "/reels/{reelId}/comments/{commentId}": { "schema": { "$ref": "#/entities/ReelComment" }, "description": "Comments on reels." }
   }
 }

@@ -173,7 +173,7 @@ fun CallOverlayScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0A2463), Color(0xFF1565FF), Color(0xFF0B132B))
+                    colors = listOf(Color(0xFF2E1065), Color(0xFFEC2F6E), Color(0xFF140E1F))
                 )
             ),
     ) {
@@ -324,7 +324,7 @@ fun CallOverlayScreen(
                         onClick = { permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Color.White,
-                            contentColor = Color(0xFF0A2463),
+                            contentColor = Color(0xFF2E1065),
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.testTag("grant_camera_permission_button"),
@@ -365,7 +365,7 @@ fun CallOverlayScreen(
                         icon = if (call.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                         label = if (call.isMuted) strings.unmute else strings.mute,
                         containerColor = if (call.isMuted) Color.White else Color.White.copy(alpha = 0.22f),
-                        iconColor = if (call.isMuted) Color(0xFF0A2463) else Color.White,
+                        iconColor = if (call.isMuted) Color(0xFF2E1065) else Color.White,
                         testTag = "call_mute_button",
                         onClick = onToggleMute,
                     )
@@ -373,7 +373,7 @@ fun CallOverlayScreen(
                         icon = if (call.isSpeakerOn) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
                         label = if (call.isSpeakerOn) strings.speakerOn else strings.speakerOff,
                         containerColor = if (call.isSpeakerOn) Color.White else Color.White.copy(alpha = 0.22f),
-                        iconColor = if (call.isSpeakerOn) Color(0xFF0A2463) else Color.White,
+                        iconColor = if (call.isSpeakerOn) Color(0xFF2E1065) else Color.White,
                         testTag = "call_speaker_button",
                         onClick = onToggleSpeaker,
                     )
@@ -382,7 +382,7 @@ fun CallOverlayScreen(
                             icon = if (call.isCameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
                             label = if (call.isCameraOn) strings.cameraOn else strings.cameraOff,
                             containerColor = if (!call.isCameraOn) Color.White else Color.White.copy(alpha = 0.22f),
-                            iconColor = if (!call.isCameraOn) Color(0xFF0A2463) else Color.White,
+                            iconColor = if (!call.isCameraOn) Color(0xFF2E1065) else Color.White,
                             testTag = "call_camera_toggle_button",
                             onClick = {
                                 if (!hasCameraPermission) {
