@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
@@ -25,6 +26,7 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.util.concurrent.Executors
@@ -104,6 +106,7 @@ class WebRtcCallManager(
     // Accessed strictly on rtcExecutor
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
     private val seenCandidateIds = mutableSetOf<String>()
+    private val activeVideoSinks = mutableMapOf<VideoTrack, MutableSet<VideoSink>>()
 
     companion object {
         private const val TAG = "WebRtcCall"
@@ -134,7 +137,7 @@ class WebRtcCallManager(
                 if (released.get()) return@execute
                 try {
                     action()
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Log.e(TAG, "WebRTC executor task failed", e)
                 }
             }
@@ -167,7 +170,7 @@ class WebRtcCallManager(
                 eglBase = createdEgl
                 _eglBaseContext.value = createdEgl.eglBaseContext
 
-                val encoderFactory = DefaultVideoEncoderFactory(createdEgl.eglBaseContext, true, true)
+                val encoderFactory = DefaultVideoEncoderFactory(createdEgl.eglBaseContext, true, false)
                 val decoderFactory = DefaultVideoDecoderFactory(createdEgl.eglBaseContext)
                 factory = PeerConnectionFactory.builder()
                     .setVideoEncoderFactory(encoderFactory)
@@ -199,7 +202,7 @@ class WebRtcCallManager(
                 if (startAsCaller) {
                     createAndSendOffer()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.e(TAG, "Failed to initialize WebRTC", e)
                 _mediaError.value = e.localizedMessage ?: "Failed to start WebRTC media engine."
                 _connectionState.value = WebRtcConnectionState.FAILED
@@ -258,18 +261,60 @@ class WebRtcCallManager(
     }
 
     private fun createCameraCapturer(): CameraVideoCapturer? {
-        val enumerator = Camera2Enumerator(appContext)
-        val devices = enumerator.deviceNames
-        // Prefer front camera for video calls
-        devices.firstOrNull { enumerator.isFrontFacing(it) }?.let { name ->
-            _isFrontCamera.value = true
-            enumerator.createCapturer(name, null)?.let { return it }
+        try {
+            val enumerator = Camera2Enumerator(appContext)
+            val devices = enumerator.deviceNames
+            devices.firstOrNull { enumerator.isFrontFacing(it) }?.let { name ->
+                _isFrontCamera.value = true
+                enumerator.createCapturer(name, null)?.let { return it }
+            }
+            devices.firstOrNull { !enumerator.isFrontFacing(it) }?.let { name ->
+                _isFrontCamera.value = false
+                enumerator.createCapturer(name, null)?.let { return it }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Camera2 capturer failed, trying Camera1 fallback", e)
         }
-        devices.firstOrNull { !enumerator.isFrontFacing(it) }?.let { name ->
-            _isFrontCamera.value = false
-            enumerator.createCapturer(name, null)?.let { return it }
+        return try {
+            val enumerator = Camera1Enumerator(true)
+            val devices = enumerator.deviceNames
+            devices.firstOrNull { enumerator.isFrontFacing(it) }?.let { name ->
+                _isFrontCamera.value = true
+                enumerator.createCapturer(name, null)?.let { return it }
+            }
+            devices.firstOrNull { !enumerator.isFrontFacing(it) }?.let { name ->
+                _isFrontCamera.value = false
+                enumerator.createCapturer(name, null)?.let { return it }
+            }
+            null
+        } catch (e: Throwable) {
+            Log.w(TAG, "Camera1 capturer fallback failed", e)
+            null
         }
-        return null
+    }
+
+    fun attachVideoSink(track: VideoTrack, sink: VideoSink) {
+        runOnRtc {
+            try {
+                val sinks = activeVideoSinks.getOrPut(track) { mutableSetOf() }
+                if (sinks.add(sink)) {
+                    track.addSink(sink)
+                }
+            } catch (e: Throwable) {
+                Log.w(TAG, "attachVideoSink failed", e)
+            }
+        }
+    }
+
+    fun detachVideoSink(track: VideoTrack, sink: VideoSink) {
+        runOnRtc {
+            try {
+                activeVideoSinks[track]?.remove(sink)
+                track.removeSink(sink)
+            } catch (e: Throwable) {
+                Log.w(TAG, "detachVideoSink failed", e)
+            }
+        }
     }
 
     private fun createAndSendOffer() {
@@ -543,28 +588,36 @@ class WebRtcCallManager(
 
         try {
             rtcExecutor.execute {
-                // Allow Compose SurfaceViewRenderers to detach sinks & release before EGL teardown
+                // First detach every registered sink while native VideoTracks are still alive
+                activeVideoSinks.forEach { (track, sinks) ->
+                    sinks.forEach { sink ->
+                        try { track.removeSink(sink) } catch (_: Throwable) {}
+                    }
+                }
+                activeVideoSinks.clear()
+
+                // Allow Compose SurfaceViewRenderers to release before EGL teardown
                 try {
-                    Thread.sleep(200L)
+                    Thread.sleep(250L)
                 } catch (_: InterruptedException) {
                 }
 
                 localAudioTrack = null
-                try { videoCapturer?.stopCapture() } catch (_: Exception) {}
-                try { videoCapturer?.dispose() } catch (_: Exception) {}
+                try { videoCapturer?.stopCapture() } catch (_: Throwable) {}
+                try { videoCapturer?.dispose() } catch (_: Throwable) {}
                 videoCapturer = null
-                try { videoSource?.dispose() } catch (_: Exception) {}
+                try { videoSource?.dispose() } catch (_: Throwable) {}
                 videoSource = null
-                try { audioSource?.dispose() } catch (_: Exception) {}
+                try { audioSource?.dispose() } catch (_: Throwable) {}
                 audioSource = null
-                try { surfaceTextureHelper?.dispose() } catch (_: Exception) {}
+                try { surfaceTextureHelper?.dispose() } catch (_: Throwable) {}
                 surfaceTextureHelper = null
-                try { peerConnection?.close() } catch (_: Exception) {}
-                try { peerConnection?.dispose() } catch (_: Exception) {}
+                try { peerConnection?.close() } catch (_: Throwable) {}
+                try { peerConnection?.dispose() } catch (_: Throwable) {}
                 peerConnection = null
-                try { factory?.dispose() } catch (_: Exception) {}
+                try { factory?.dispose() } catch (_: Throwable) {}
                 factory = null
-                try { eglBase?.release() } catch (_: Exception) {}
+                try { eglBase?.release() } catch (_: Throwable) {}
                 eglBase = null
                 restoreAudioMode()
                 rtcExecutor.shutdown()

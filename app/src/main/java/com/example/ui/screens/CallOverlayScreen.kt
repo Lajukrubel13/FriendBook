@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.example.R
 import com.example.data.webrtc.WebRtcConnectionState
 import com.example.ui.components.UserAvatar
 import com.example.ui.localization.LocalStrings
@@ -69,6 +70,7 @@ import com.example.ui.viewmodel.ActiveCallUiState
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 
 @Composable
@@ -82,6 +84,8 @@ fun CallOverlayScreen(
     onToggleSpeaker: () -> Unit,
     onToggleCamera: () -> Unit,
     onSwitchCamera: () -> Unit,
+    onAttachSink: (VideoTrack, VideoSink) -> Unit,
+    onDetachSink: (VideoTrack, VideoSink) -> Unit,
 ) {
     BackHandler { onEnd() }
 
@@ -181,6 +185,8 @@ fun CallOverlayScreen(
                     eglContext = eglContext,
                     mirror = false,
                     isOverlay = false,
+                    onAttachSink = onAttachSink,
+                    onDetachSink = onDetachSink,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -190,6 +196,8 @@ fun CallOverlayScreen(
                     eglContext = eglContext,
                     mirror = call.isFrontCamera,
                     isOverlay = false,
+                    onAttachSink = onAttachSink,
+                    onDetachSink = onDetachSink,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -230,6 +238,8 @@ fun CallOverlayScreen(
                     eglContext = eglContext,
                     mirror = call.isFrontCamera,
                     isOverlay = true,
+                    onAttachSink = onAttachSink,
+                    onDetachSink = onDetachSink,
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(RoundedCornerShape(18.dp)),
@@ -426,11 +436,16 @@ private fun WebRtcVideoSurface(
     eglContext: EglBase.Context,
     mirror: Boolean,
     isOverlay: Boolean,
+    onAttachSink: (VideoTrack, VideoSink) -> Unit,
+    onDetachSink: (VideoTrack, VideoSink) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val renderer = remember(eglContext, isOverlay) {
-        SurfaceViewRenderer(context)
+        SurfaceViewRenderer(context).apply {
+            id = if (isOverlay) R.id.webrtc_local_surface else R.id.webrtc_remote_surface
+            setZOrderMediaOverlay(isOverlay)
+        }
     }
     var isReleased by remember(renderer) { mutableStateOf(false) }
 
@@ -438,26 +453,21 @@ private fun WebRtcVideoSurface(
         isReleased = false
         try {
             renderer.init(eglContext, null)
-            renderer.setEnableHardwareScaler(true)
+            // Keep SurfaceView buffer size aligned with the actual layout size to avoid BLASTBufferQueue rejections
+            renderer.setEnableHardwareScaler(false)
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            renderer.setZOrderMediaOverlay(isOverlay)
             renderer.setMirror(mirror)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e("WebRtcVideoSurface", "Failed to initialize SurfaceViewRenderer", e)
         }
         onDispose {
             isReleased = true
-            try {
-                track?.removeSink(renderer)
-            } catch (_: Exception) {
-            }
-            try {
-                renderer.clearImage()
-            } catch (_: Exception) {
+            if (track != null) {
+                onDetachSink(track, renderer)
             }
             try {
                 renderer.release()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.w("WebRtcVideoSurface", "Failed to release SurfaceViewRenderer", e)
             }
         }
@@ -467,23 +477,17 @@ private fun WebRtcVideoSurface(
         if (isReleased) return@LaunchedEffect
         try {
             renderer.setMirror(mirror)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         }
     }
 
     DisposableEffect(renderer, track) {
-        if (!isReleased) {
-            try {
-                track?.addSink(renderer)
-            } catch (e: Exception) {
-                Log.w("WebRtcVideoSurface", "Failed to attach video track sink", e)
-            }
+        if (!isReleased && track != null) {
+            onAttachSink(track, renderer)
         }
         onDispose {
-            try {
-                track?.removeSink(renderer)
-            } catch (e: Exception) {
-                Log.w("WebRtcVideoSurface", "Failed to remove video track sink", e)
+            if (track != null) {
+                onDetachSink(track, renderer)
             }
         }
     }

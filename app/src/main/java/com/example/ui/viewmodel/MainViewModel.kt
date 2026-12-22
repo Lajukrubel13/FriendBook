@@ -31,6 +31,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import org.webrtc.EglBase
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -909,6 +910,14 @@ class FriendBookViewModel(
 
     fun switchCallCamera() {
         webRtcManager?.switchCamera()
+    }
+
+    fun attachVideoSink(track: VideoTrack, sink: VideoSink) {
+        webRtcManager?.attachVideoSink(track, sink)
+    }
+
+    fun detachVideoSink(track: VideoTrack, sink: VideoSink) {
+        webRtcManager?.detachVideoSink(track, sink)
     }
 
     fun toggleCallSpeaker() {

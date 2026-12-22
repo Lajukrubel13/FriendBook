@@ -719,21 +719,21 @@ private fun AuthenticatedFriendBookApp(
             }
         }
 
-        // Active / Incoming Call Overlay
-        AnimatedVisibility(visible = activeCall != null) {
-            activeCall?.let { call ->
-                CallOverlayScreen(
-                    call = call,
-                    onPermissionsReady = vm::onCallPermissionsReady,
-                    onAccept = vm::acceptActiveCall,
-                    onReject = { vm.endActiveCall(reject = true) },
-                    onEnd = { vm.endActiveCall(reject = false) },
-                    onToggleMute = vm::toggleCallMute,
-                    onToggleSpeaker = vm::toggleCallSpeaker,
-                    onToggleCamera = vm::toggleCallCamera,
-                    onSwitchCamera = vm::switchCallCamera,
-                )
-            }
+        // Active / Incoming Call Overlay (no exit animation delay so GL surfaces tear down immediately)
+        activeCall?.let { call ->
+            CallOverlayScreen(
+                call = call,
+                onPermissionsReady = vm::onCallPermissionsReady,
+                onAccept = vm::acceptActiveCall,
+                onReject = { vm.endActiveCall(reject = true) },
+                onEnd = { vm.endActiveCall(reject = false) },
+                onToggleMute = vm::toggleCallMute,
+                onToggleSpeaker = vm::toggleCallSpeaker,
+                onToggleCamera = vm::toggleCallCamera,
+                onSwitchCamera = vm::switchCallCamera,
+                onAttachSink = vm::attachVideoSink,
+                onDetachSink = vm::detachVideoSink,
+            )
         }
     }
 }
