@@ -35,6 +35,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,13 +62,18 @@ fun NotificationsScreen(
     myUserId: String,
     notifications: List<AppNotification>,
     callHistory: List<CallRecord>,
-    onMarkRead: (String) -> Unit,
+    onNotificationClick: (AppNotification) -> Unit,
     onMarkAllRead: () -> Unit,
     onRedial: (UserProfile, String) -> Unit,
+    initialTabIndex: Int = 0,
+    navToken: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
-    var tabIndex by remember { mutableStateOf(0) }
+    var tabIndex by remember { mutableStateOf(initialTabIndex.coerceIn(0, 1)) }
+    LaunchedEffect(initialTabIndex, navToken) {
+        tabIndex = initialTabIndex.coerceIn(0, 1)
+    }
 
     Column(
         modifier = modifier
@@ -113,12 +119,13 @@ fun NotificationsScreen(
                 LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(notifications, key = { it.id }) { item ->
                         Surface(
-                            onClick = { if (!item.isRead) onMarkRead(item.id) },
+                            onClick = { onNotificationClick(item) },
                             shape = RoundedCornerShape(18.dp),
                             color = if (item.isRead)
                                 MaterialTheme.colorScheme.surface
                             else
                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                            modifier = Modifier.testTag("notification_item_${item.id}"),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(14.dp),

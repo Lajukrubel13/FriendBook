@@ -432,8 +432,10 @@ private fun WebRtcVideoSurface(
     val renderer = remember(eglContext, isOverlay) {
         SurfaceViewRenderer(context)
     }
+    var isReleased by remember(renderer) { mutableStateOf(false) }
 
     DisposableEffect(renderer, eglContext) {
+        isReleased = false
         try {
             renderer.init(eglContext, null)
             renderer.setEnableHardwareScaler(true)
@@ -444,6 +446,15 @@ private fun WebRtcVideoSurface(
             Log.e("WebRtcVideoSurface", "Failed to initialize SurfaceViewRenderer", e)
         }
         onDispose {
+            isReleased = true
+            try {
+                track?.removeSink(renderer)
+            } catch (_: Exception) {
+            }
+            try {
+                renderer.clearImage()
+            } catch (_: Exception) {
+            }
             try {
                 renderer.release()
             } catch (e: Exception) {
@@ -452,7 +463,8 @@ private fun WebRtcVideoSurface(
         }
     }
 
-    LaunchedEffect(renderer, mirror) {
+    LaunchedEffect(renderer, mirror, isReleased) {
+        if (isReleased) return@LaunchedEffect
         try {
             renderer.setMirror(mirror)
         } catch (_: Exception) {
@@ -460,10 +472,12 @@ private fun WebRtcVideoSurface(
     }
 
     DisposableEffect(renderer, track) {
-        try {
-            track?.addSink(renderer)
-        } catch (e: Exception) {
-            Log.w("WebRtcVideoSurface", "Failed to attach video track sink", e)
+        if (!isReleased) {
+            try {
+                track?.addSink(renderer)
+            } catch (e: Exception) {
+                Log.w("WebRtcVideoSurface", "Failed to attach video track sink", e)
+            }
         }
         onDispose {
             try {

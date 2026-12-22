@@ -1,10 +1,13 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -106,6 +109,9 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -118,17 +124,63 @@ private data class NavTabItem(
 )
 
 class MainActivity : ComponentActivity() {
+    private val _pendingNotifNav = MutableStateFlow<Pair<String, String?>?>(null)
+    private val pendingNotifNav: StateFlow<Pair<String, String?>?> = _pendingNotifNav.asStateFlow()
+
+    companion object {
+        const val EXTRA_NOTIF_TYPE = "extra_notif_type"
+        const val EXTRA_NOTIF_REF_ID = "extra_notif_ref_id"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureLockScreenWakeUp()
         enableEdgeToEdge()
+        captureNotificationIntent(intent)
         setContent {
-            FriendBookAppGate()
+            val pendingNav by pendingNotifNav.collectAsState()
+            FriendBookAppGate(
+                pendingNotifNav = pendingNav,
+                onConsumePendingNotifNav = { _pendingNotifNav.value = null },
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureNotificationIntent(intent)
+    }
+
+    private fun configureLockScreenWakeUp() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+    }
+
+    private fun captureNotificationIntent(intent: Intent?) {
+        val type = intent?.getStringExtra(EXTRA_NOTIF_TYPE)
+        if (!type.isNullOrBlank()) {
+            val refId = intent.getStringExtra(EXTRA_NOTIF_REF_ID)
+            _pendingNotifNav.value = type to refId
+            intent.removeExtra(EXTRA_NOTIF_TYPE)
+            intent.removeExtra(EXTRA_NOTIF_REF_ID)
         }
     }
 }
 
 @Composable
-private fun FriendBookAppGate() {
+private fun FriendBookAppGate(
+    pendingNotifNav: Pair<String, String?>?,
+    onConsumePendingNotifNav: () -> Unit,
+) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
@@ -213,6 +265,8 @@ private fun FriendBookAppGate() {
                             initialFullName = pendingSignUpName,
                             initialUsername = pendingSignUpUsername,
                             prefs = prefs,
+                            pendingNotifNav = pendingNotifNav,
+                            onConsumePendingNotifNav = onConsumePendingNotifNav,
                             onSignOut = {
                                 pendingSignUpName = null
                                 pendingSignUpUsername = null
@@ -245,6 +299,8 @@ private fun AuthenticatedFriendBookApp(
     initialFullName: String?,
     initialUsername: String?,
     prefs: AppPreferences,
+    pendingNotifNav: Pair<String, String?>?,
+    onConsumePendingNotifNav: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -323,10 +379,85 @@ private fun AuthenticatedFriendBookApp(
         }
     }
 
+    // Keep screen awake during active/incoming calls
+    val hasActiveCall = activeCall != null
+    DisposableEffect(context, hasActiveCall) {
+        val window = (context as? Activity)?.window
+        if (hasActiveCall) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            if (hasActiveCall) {
+                window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+    }
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var friendsInitialTab by remember { mutableIntStateOf(0) }
+    var notificationsInitialTab by remember { mutableIntStateOf(0) }
+    var notificationsNavToken by remember { mutableIntStateOf(0) }
     var openConversationId by remember { mutableStateOf<String?>(null) }
+    var pendingOpenConversationId by remember { mutableStateOf<String?>(null) }
     var showSettingsScreen by remember { mutableStateOf(false) }
+
+    val handleNotificationNavigation: (String, String?) -> Unit = { type, refId ->
+        showSettingsScreen = false
+        when (type) {
+            "friend_request" -> {
+                openConversationId = null
+                pendingOpenConversationId = null
+                friendsInitialTab = 1
+                selectedTab = 2
+            }
+            "friend_accepted" -> {
+                openConversationId = null
+                pendingOpenConversationId = null
+                friendsInitialTab = 0
+                selectedTab = 2
+            }
+            "message", "group_update" -> {
+                if (!refId.isNullOrBlank()) {
+                    if (conversations.any { it.id == refId }) {
+                        openConversationId = refId
+                        pendingOpenConversationId = null
+                    } else {
+                        pendingOpenConversationId = refId
+                        selectedTab = 1
+                    }
+                } else {
+                    openConversationId = null
+                    selectedTab = 1
+                }
+            }
+            "incoming_call" -> {
+                if (activeCall == null) {
+                    openConversationId = null
+                    pendingOpenConversationId = null
+                    notificationsInitialTab = 1
+                    notificationsNavToken++
+                    selectedTab = 3
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(pendingNotifNav) {
+        if (pendingNotifNav != null) {
+            handleNotificationNavigation(pendingNotifNav.first, pendingNotifNav.second)
+            onConsumePendingNotifNav()
+        }
+    }
+
+    LaunchedEffect(pendingOpenConversationId, conversations) {
+        val targetId = pendingOpenConversationId
+        if (!targetId.isNullOrBlank() && conversations.any { it.id == targetId }) {
+            openConversationId = targetId
+            pendingOpenConversationId = null
+        }
+    }
 
     LaunchedEffect(openConversationId) {
         vm.setOpenConversation(openConversationId)
@@ -563,9 +694,14 @@ private fun AuthenticatedFriendBookApp(
                                         myUserId = userId,
                                         notifications = notifications,
                                         callHistory = callHistory,
-                                        onMarkRead = vm::markNotificationRead,
+                                        onNotificationClick = { notif ->
+                                            if (!notif.isRead) vm.markNotificationRead(notif.id)
+                                            handleNotificationNavigation(notif.type, notif.referenceId)
+                                        },
                                         onMarkAllRead = vm::markAllNotificationsRead,
                                         onRedial = { peer, type -> vm.startCall(peer, null, type) },
+                                        initialTabIndex = notificationsInitialTab,
+                                        navToken = notificationsNavToken,
                                     )
                                     4 -> ProfileScreen(
                                         profile = currentProfile,

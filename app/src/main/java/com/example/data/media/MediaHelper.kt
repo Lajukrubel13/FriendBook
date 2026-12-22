@@ -2,13 +2,16 @@ package com.example.data.media
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
+import com.example.MainActivity
 import com.example.R
 import java.io.File
 
@@ -34,6 +37,8 @@ class MediaHelper(private val context: Context) {
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
                 description = context.getString(R.string.notification_channel_messages_desc)
+                enableVibration(true)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             }
             val socialChannel = NotificationChannel(
                 CHANNEL_SOCIAL,
@@ -41,15 +46,35 @@ class MediaHelper(private val context: Context) {
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
                 description = context.getString(R.string.notification_channel_social_desc)
+                enableVibration(true)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             }
             nm.createNotificationChannel(msgChannel)
             nm.createNotificationChannel(socialChannel)
         }
     }
 
-    fun showLocalNotification(title: String, body: String, isSocialOrCall: Boolean = false) {
+    fun showLocalNotification(
+        title: String,
+        body: String,
+        isSocialOrCall: Boolean = false,
+        notifType: String? = null,
+        referenceId: String? = null,
+    ) {
         try {
             ensureNotificationChannels()
+            val notifId = (System.currentTimeMillis() and 0x7FFFFFFF).toInt()
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                if (!notifType.isNullOrBlank()) putExtra(MainActivity.EXTRA_NOTIF_TYPE, notifType)
+                if (!referenceId.isNullOrBlank()) putExtra(MainActivity.EXTRA_NOTIF_REF_ID, referenceId)
+            }
+            val pendingIntent = PendingIntent.getActivity(
+                context,
+                notifId,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val notification = NotificationCompat.Builder(
                 context,
@@ -58,10 +83,14 @@ class MediaHelper(private val context: Context) {
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(pendingIntent)
                 .build()
-            nm.notify((System.currentTimeMillis() and 0x7FFFFFFF).toInt(), notification)
+            nm.notify(notifId, notification)
         } catch (_: SecurityException) {
             // Permission not granted on Android 13+; fail silently
         }

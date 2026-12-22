@@ -11,6 +11,7 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -25,32 +26,43 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Handles real Android incoming call ringtones, vibration, high-priority incoming call
- * notifications, and outgoing ringback tones. Safe to call repeatedly across call states.
+ * Handles real Android incoming call ringtones, vibration, screen wake-up, high-priority
+ * full-screen incoming call notifications, and outgoing ringback tones strictly off the UI thread.
  */
 class CallRingtoneManager(context: Context) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
     private var ringtonePlayer: MediaPlayer? = null
+    @Volatile
     private var toneGenerator: ToneGenerator? = null
+    @Volatile
+    private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile
     private var ringbackJob: Job? = null
-    private var isRingingIncoming = false
-    private var isPlayingRingback = false
+
+    private val isRingingIncoming = AtomicBoolean(false)
+    private val isPlayingRingback = AtomicBoolean(false)
+    private val sessionCounter = AtomicInteger(0)
 
     companion object {
         private const val TAG = "CallRingtone"
-        private const val CHANNEL_CALLS = "friendbook_incoming_call_v2"
+        private const val CHANNEL_CALLS = "friendbook_incoming_call_v3"
         private const val CALL_NOTIFICATION_ID = 9001
+        private const val WAKE_LOCK_TIMEOUT_MS = 30_000L
         private val VIBRATION_PATTERN = longArrayOf(0L, 900L, 900L)
     }
 
     init {
-        ensureCallNotificationChannel()
+        scope.launch { ensureCallNotificationChannel() }
     }
 
     private fun ensureCallNotificationChannel() {
@@ -62,7 +74,7 @@ class CallRingtoneManager(context: Context) {
                 "Incoming Calls",
                 NotificationManager.IMPORTANCE_HIGH,
             ).apply {
-                description = "Rings and vibrates for incoming voice and video calls."
+                description = "Wakes screen, rings, and vibrates for incoming voice and video calls."
                 enableVibration(true)
                 vibrationPattern = VIBRATION_PATTERN
                 setSound(null, null) // Sound managed by CallRingtoneManager to avoid double ringing
@@ -72,59 +84,83 @@ class CallRingtoneManager(context: Context) {
         }
     }
 
-    @Synchronized
     fun startIncomingRingtone(callerName: String, isVideo: Boolean, showNotification: Boolean = true) {
-        if (isRingingIncoming) return
-        stop()
-        isRingingIncoming = true
+        if (!isRingingIncoming.compareAndSet(false, true)) return
+        val session = sessionCounter.incrementAndGet()
+        isPlayingRingback.set(false)
 
-        if (showNotification) {
-            postIncomingCallNotification(callerName, isVideo)
-        }
+        scope.launch {
+            releaseAudioResourcesOnly()
+            if (session != sessionCounter.get() || !isRingingIncoming.get()) return@launch
 
-        val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
-        if (ringerMode == AudioManager.RINGER_MODE_SILENT) {
-            Log.d(TAG, "Device is silent; skipping ringtone and vibration.")
-            return
-        }
+            wakeUpScreen()
+            if (showNotification) {
+                postIncomingCallNotification(callerName, isVideo)
+            }
 
-        // Start repeating vibration in normal or vibrate mode
-        startVibration()
+            val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+            if (ringerMode == AudioManager.RINGER_MODE_SILENT) {
+                Log.d(TAG, "Device is silent; skipping ringtone and vibration.")
+                return@launch
+            }
 
-        // Only play ringtone audio in normal mode
-        if (ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-            try {
-                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                if (uri != null) {
-                    val player = MediaPlayer().apply {
-                        setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                .build()
-                        )
-                        setDataSource(appContext, uri)
-                        isLooping = true
-                        prepare()
-                        start()
+            startVibration()
+
+            if (ringerMode == AudioManager.RINGER_MODE_NORMAL) {
+                try {
+                    val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    if (uri != null) {
+                        val player = MediaPlayer().apply {
+                            setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build()
+                            )
+                            setDataSource(appContext, uri)
+                            isLooping = true
+                            setOnPreparedListener { mp ->
+                                if (session == sessionCounter.get() && isRingingIncoming.get()) {
+                                    try {
+                                        mp.start()
+                                    } catch (e: Exception) {
+                                        Log.w(TAG, "MediaPlayer start failed", e)
+                                        startFallbackRingBeep(session)
+                                    }
+                                } else {
+                                    try { mp.release() } catch (_: Exception) {}
+                                }
+                            }
+                            setOnErrorListener { mp, _, _ ->
+                                try { mp.release() } catch (_: Exception) {}
+                                if (ringtonePlayer === mp) ringtonePlayer = null
+                                if (session == sessionCounter.get() && isRingingIncoming.get()) {
+                                    startFallbackRingBeep(session)
+                                }
+                                true
+                            }
+                        }
+                        ringtonePlayer = player
+                        player.prepareAsync()
+                    } else {
+                        startFallbackRingBeep(session)
                     }
-                    ringtonePlayer = player
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not start MediaPlayer ringtone, trying fallback tone", e)
+                    startFallbackRingBeep(session)
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not start MediaPlayer ringtone, trying fallback tone", e)
-                startFallbackRingBeep()
             }
         }
     }
 
-    private fun startFallbackRingBeep() {
+    private fun startFallbackRingBeep(session: Int) {
         ringbackJob?.cancel()
         ringbackJob = scope.launch {
             try {
                 val tg = ToneGenerator(AudioManager.STREAM_RING, 85)
                 toneGenerator = tg
-                while (isActive && isRingingIncoming) {
+                while (isActive && session == sessionCounter.get() && isRingingIncoming.get()) {
                     tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1000)
                     delay(2600L)
                 }
@@ -134,17 +170,18 @@ class CallRingtoneManager(context: Context) {
         }
     }
 
-    @Synchronized
     fun startOutgoingRingback() {
-        if (isPlayingRingback) return
-        stop()
-        isPlayingRingback = true
+        if (!isPlayingRingback.compareAndSet(false, true)) return
+        val session = sessionCounter.incrementAndGet()
+        isRingingIncoming.set(false)
 
+        ringbackJob?.cancel()
         ringbackJob = scope.launch {
+            releaseAudioResourcesOnly()
             try {
                 val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 55)
                 toneGenerator = tg
-                while (isActive && isPlayingRingback) {
+                while (isActive && session == sessionCounter.get() && isPlayingRingback.get()) {
                     tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1300)
                     delay(3500L)
                 }
@@ -152,6 +189,35 @@ class CallRingtoneManager(context: Context) {
                 Log.w(TAG, "Outgoing ringback tone failed", e)
             }
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeUpScreen() {
+        try {
+            if (powerManager?.isInteractive == true) return
+            releaseWakeLock()
+            val wl = powerManager?.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
+                "FriendBook:IncomingCallWake",
+            )
+            wl?.setReferenceCounted(false)
+            wl?.acquire(WAKE_LOCK_TIMEOUT_MS)
+            wakeLock = wl
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not acquire wake lock for incoming call", e)
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let { wl ->
+                if (wl.isHeld) wl.release()
+            }
+        } catch (_: Exception) {
+        }
+        wakeLock = null
     }
 
     private fun startVibration() {
@@ -198,7 +264,8 @@ class CallRingtoneManager(context: Context) {
         try {
             ensureCallNotificationChannel()
             val intent = Intent(appContext, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_NOTIF_TYPE, "incoming_call")
             }
             val pendingIntent = PendingIntent.getActivity(
                 appContext,
@@ -213,9 +280,11 @@ class CallRingtoneManager(context: Context) {
                 .setContentText("$callerName is calling you…")
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setContentIntent(pendingIntent)
+                .setFullScreenIntent(pendingIntent, true)
                 .build()
             notificationManager?.notify(CALL_NOTIFICATION_ID, notification)
         } catch (_: SecurityException) {
@@ -225,35 +294,41 @@ class CallRingtoneManager(context: Context) {
         }
     }
 
-    @Synchronized
-    fun stop() {
-        isRingingIncoming = false
-        isPlayingRingback = false
+    private fun releaseAudioResourcesOnly() {
+        val player = ringtonePlayer
+        ringtonePlayer = null
+        if (player != null) {
+            try {
+                if (player.isPlaying) player.stop()
+            } catch (_: Exception) {
+            }
+            try { player.reset() } catch (_: Exception) {}
+            try { player.release() } catch (_: Exception) {}
+        }
 
+        val tg = toneGenerator
+        toneGenerator = null
+        if (tg != null) {
+            try { tg.stopTone() } catch (_: Exception) {}
+            try { tg.release() } catch (_: Exception) {}
+        }
+    }
+
+    fun stop() {
+        sessionCounter.incrementAndGet()
+        isRingingIncoming.set(false)
+        isPlayingRingback.set(false)
         ringbackJob?.cancel()
         ringbackJob = null
 
-        try {
-            ringtonePlayer?.let { mp ->
-                if (mp.isPlaying) mp.stop()
-                mp.reset()
-                mp.release()
+        scope.launch {
+            releaseAudioResourcesOnly()
+            stopVibration()
+            releaseWakeLock()
+            try {
+                notificationManager?.cancel(CALL_NOTIFICATION_ID)
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
-        }
-        ringtonePlayer = null
-
-        try {
-            toneGenerator?.stopTone()
-            toneGenerator?.release()
-        } catch (_: Exception) {
-        }
-        toneGenerator = null
-
-        stopVibration()
-        try {
-            notificationManager?.cancel(CALL_NOTIFICATION_ID)
-        } catch (_: Exception) {
         }
     }
 }

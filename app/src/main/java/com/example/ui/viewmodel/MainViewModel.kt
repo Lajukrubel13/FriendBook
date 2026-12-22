@@ -103,6 +103,9 @@ class FriendBookViewModel(
     private var callTimerJob: Job? = null
     private var lastAudioPerm = false
     private var lastCameraPerm = false
+    private val sessionStartMs = System.currentTimeMillis()
+    private var initialNotificationsBaselineCaptured = false
+    private val shownSystemNotifIds = mutableSetOf<String>()
 
     private val _openPostIdForComments = MutableStateFlow<String?>(null)
     private val _suggestedUsers = MutableStateFlow<List<UserProfile>>(emptyList())
@@ -348,6 +351,66 @@ class FriendBookViewModel(
         viewModelScope.launch {
             socialRepository.discoverSuggestedUsers().onSuccess { users ->
                 _suggestedUsers.value = users
+            }
+        }
+
+        // Surface real Android system notification bar alerts for newly arrived unread events
+        viewModelScope.launch {
+            notifications.collect { list ->
+                if (!initialNotificationsBaselineCaptured) {
+                    if (list.isNotEmpty()) {
+                        initialNotificationsBaselineCaptured = true
+                        val prefs = preferences.value
+                        list.forEach { notif ->
+                            shownSystemNotifIds.add(notif.id)
+                            val createdMs = notif.createdAt?.toDate()?.time ?: return@forEach
+                            if (createdMs >= sessionStartMs - 30_000L && !notif.isRead && notif.type != "incoming_call") {
+                                val allowed = when (notif.type) {
+                                    "message" -> prefs.pushMessagesEnabled
+                                    "friend_request", "friend_accepted" -> prefs.pushFriendsEnabled
+                                    "group_update" -> prefs.pushGroupsEnabled
+                                    else -> true
+                                }
+                                if (allowed) {
+                                    repository.mediaHelper.showLocalNotification(
+                                        title = notif.title,
+                                        body = notif.body,
+                                        isSocialOrCall = notif.type != "message",
+                                        notifType = notif.type,
+                                        referenceId = notif.referenceId,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    return@collect
+                }
+                val prefs = preferences.value
+                list.forEach { notif ->
+                    if (notif.isRead || notif.id in shownSystemNotifIds) return@forEach
+                    shownSystemNotifIds.add(notif.id)
+                    // Incoming calls already trigger a full-screen call alert in CallRingtoneManager
+                    if (notif.type == "incoming_call") return@forEach
+                    // Suppress alert if user is currently viewing the exact conversation
+                    if (notif.type == "message" && !notif.referenceId.isNullOrBlank() && notif.referenceId == _openConversationId.value) {
+                        return@forEach
+                    }
+                    val allowed = when (notif.type) {
+                        "message" -> prefs.pushMessagesEnabled
+                        "friend_request", "friend_accepted" -> prefs.pushFriendsEnabled
+                        "group_update" -> prefs.pushGroupsEnabled
+                        else -> true
+                    }
+                    if (allowed) {
+                        repository.mediaHelper.showLocalNotification(
+                            title = notif.title,
+                            body = notif.body,
+                            isSocialOrCall = notif.type != "message",
+                            notifType = notif.type,
+                            referenceId = notif.referenceId,
+                        )
+                    }
+                }
             }
         }
     }
@@ -727,10 +790,6 @@ class FriendBookViewModel(
         )
         webRtcManager = manager
 
-        _activeCall.value = _activeCall.value?.let {
-            if (it.record.id == callId) it.copy(eglBaseContext = manager.eglBaseContext) else it
-        }
-
         data class RtcSnapshot(
             val localTrack: VideoTrack?,
             val remoteTrack: VideoTrack?,
@@ -738,6 +797,7 @@ class FriendBookViewModel(
             val mediaErr: String?,
             val isFront: Boolean,
             val isSpeaker: Boolean,
+            val eglContext: EglBase.Context?,
         )
 
         rtcStateJob = viewModelScope.launch {
@@ -748,10 +808,21 @@ class FriendBookViewModel(
                 manager.mediaError,
                 manager.isFrontCamera,
             ) { localTrack, remoteTrack, connState, mediaErr, isFront ->
-                RtcSnapshot(localTrack, remoteTrack, connState, mediaErr, isFront, manager.isSpeakerOn.value)
+                RtcSnapshot(
+                    localTrack = localTrack,
+                    remoteTrack = remoteTrack,
+                    connState = connState,
+                    mediaErr = mediaErr,
+                    isFront = isFront,
+                    isSpeaker = manager.isSpeakerOn.value,
+                    eglContext = manager.eglBaseContext.value,
+                )
             }
-            combine(baseFlow, manager.isSpeakerOn) { base, isSpeaker ->
+            val withSpeaker = combine(baseFlow, manager.isSpeakerOn) { base, isSpeaker ->
                 base.copy(isSpeaker = isSpeaker)
+            }
+            combine(withSpeaker, manager.eglBaseContext) { base, egl ->
+                base.copy(eglContext = egl)
             }.collect { snap ->
                 val latest = _activeCall.value
                 if (latest != null && latest.record.id == callId) {
@@ -762,7 +833,7 @@ class FriendBookViewModel(
                         mediaError = snap.mediaErr,
                         isFrontCamera = snap.isFront,
                         isSpeakerOn = snap.isSpeaker,
-                        eglBaseContext = manager.eglBaseContext,
+                        eglBaseContext = snap.eglContext,
                     )
                 }
             }
