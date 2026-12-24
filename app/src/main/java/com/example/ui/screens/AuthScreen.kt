@@ -99,7 +99,11 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
 suspend fun attemptAutoSignIn(context: Context): Boolean {
     val activity = context.findActivity() ?: return false
     val credentialManager = CredentialManager.create(context)
-    val webClientId = context.getString(R.string.default_web_client_id)
+    val webClientIdRes = context.resources.getIdentifier(
+    "default_web_client_id", "string", context.packageName
+)
+if (webClientIdRes == 0) return false
+val webClientId = context.getString(webClientIdRes)
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(webClientId)
@@ -318,7 +322,18 @@ fun AuthScreen(
             clearNotices()
             try {
                 val credentialManager = CredentialManager.create(context)
-                val webClientId = context.getString(R.string.default_web_client_id)
+                val webClientIdRes = context.resources.getIdentifier(
+    "default_web_client_id", "string", context.packageName
+)
+if (webClientIdRes == 0) {
+    authError = if (language == AppLanguage.BENGALI) {
+        "Google Sign-In কনফিগারেশন পাওয়া যায়নি।"
+    } else {
+        "Google Sign-In is not configured."
+    }
+    return@launch
+}
+val webClientId = context.getString(webClientIdRes)
                 val signInOption = GetSignInWithGoogleOption.Builder(webClientId).build()
                 val request = GetCredentialRequest.Builder()
                     .addCredentialOption(signInOption)
