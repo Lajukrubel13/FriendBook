@@ -5,15 +5,44 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * Converts a stored `data:image/...;base64,...` string into a raw ByteArray so Coil AsyncImage
+ * renders uploaded photos reliably on every Android version; passes URLs/URIs straight through.
+ */
+fun resolveImageModel(rawUrl: String?): Any? {
+    if (rawUrl.isNullOrBlank()) return null
+    val trimmed = rawUrl.trim()
+    if (trimmed.startsWith("data:image/", ignoreCase = true)) {
+        val commaIdx = trimmed.indexOf(',')
+        if (commaIdx > 0 && commaIdx < trimmed.lastIndex) {
+            return try {
+                Base64.decode(trimmed.substring(commaIdx + 1), Base64.DEFAULT)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        return null
+    }
+    return trimmed
+}
 
 data class PickedFile(
     val bytes: ByteArray,
@@ -93,6 +122,175 @@ class MediaHelper(private val context: Context) {
             nm.notify(notifId, notification)
         } catch (_: SecurityException) {
             // Permission not granted on Android 13+; fail silently
+        }
+    }
+
+    /**
+     * Reads a picked gallery photo, applies EXIF rotation, downscales safely to avoid OOM,
+     * and compresses to a compact JPEG data URI ready for Cloud Firestore sync.
+     */
+    fun encodeImageToDataUri(
+        uri: Uri,
+        maxDimensionPx: Int = 820,
+        maxDataUriChars: Int = 220_000,
+    ): Result<String> = try {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return Result.failure(IllegalStateException("Unable to open selected image."))
+
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) {
+            return Result.failure(IllegalArgumentException("Selected file is not a valid image."))
+        }
+
+        var sampleSize = 1
+        while (rawW / sampleSize > maxDimensionPx * 2 || rawH / sampleSize > maxDimensionPx * 2) {
+            sampleSize *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return Result.failure(IllegalStateException("Unable to decode selected image."))
+
+        val rotated = applyExifOrientation(uri, decoded)
+        val resultUri = compressBitmapToDataUri(rotated, maxDimensionPx, maxDataUriChars)
+        if (rotated !== decoded) rotated.recycle()
+        decoded.recycle()
+
+        if (resultUri != null) {
+            Result.success(resultUri)
+        } else {
+            Result.failure(IllegalStateException("Image is too large to upload. Please pick a smaller photo."))
+        }
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    private fun applyExifOrientation(uri: Uri, bitmap: Bitmap): Bitmap {
+        return try {
+            val orientation = context.contentResolver.openInputStream(uri)?.use { input ->
+                ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+
+            val matrix = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.preScale(-1f, 1f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.preScale(1f, -1f)
+                else -> return bitmap
+            }
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (_: Exception) {
+            bitmap
+        }
+    }
+
+    private fun compressBitmapToDataUri(
+        source: Bitmap,
+        initialMaxDim: Int,
+        maxDataUriChars: Int,
+    ): String? {
+        val dimensions = listOf(initialMaxDim, (initialMaxDim * 3) / 4, initialMaxDim / 2).distinct().filter { it >= 96 }
+        val qualities = listOf(78, 66, 54, 42, 30)
+
+        for (targetDim in dimensions) {
+            val scaled = scaleDown(source, targetDim)
+            try {
+                for (q in qualities) {
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+                    val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    val dataUri = "data:image/jpeg;base64,$encoded"
+                    if (dataUri.length <= maxDataUriChars) {
+                        return dataUri
+                    }
+                }
+            } finally {
+                if (scaled !== source) scaled.recycle()
+            }
+        }
+        return null
+    }
+
+    private fun scaleDown(bitmap: Bitmap, maxDim: Int): Bitmap {
+        val w = bitmap.width
+        val h = bitmap.height
+        val longest = maxOf(w, h)
+        if (longest <= maxDim) return bitmap
+        val ratio = maxDim.toFloat() / longest.toFloat()
+        val newW = (w * ratio).toInt().coerceAtLeast(1)
+        val newH = (h * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+    }
+
+    /**
+     * Copies a picked gallery video into app-private storage so ExoPlayer can play it
+     * reliably across restarts even after temporary Photo Picker URI grants expire.
+     */
+    fun copyVideoToLocalStorage(uri: Uri, maxBytes: Long = 100L * 1024 * 1024): Result<String> = try {
+        val resolver = context.contentResolver
+        val dir = File(context.filesDir, "local_media").apply { mkdirs() }
+        val ext = when (resolver.getType(uri)?.lowercase()) {
+            "video/webm" -> "webm"
+            "video/3gpp" -> "3gp"
+            else -> "mp4"
+        }
+        val dest = File(dir, "vid_${System.currentTimeMillis()}.$ext")
+        var copied = 0L
+        resolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest).use { output ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    copied += read
+                    if (copied > maxBytes) {
+                        dest.delete()
+                        return Result.failure(IllegalArgumentException("Video exceeds 100 MB limit."))
+                    }
+                    output.write(buffer, 0, read)
+                }
+            }
+        } ?: return Result.failure(IllegalStateException("Unable to read selected video."))
+        if (copied == 0L) {
+            dest.delete()
+            return Result.failure(IllegalStateException("Selected video file is empty."))
+        }
+        Result.success(Uri.fromFile(dest).toString())
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    /**
+     * Extracts a preview thumbnail frame from a local video URI and encodes it as a compact
+     * JPEG data URI so Reels & video cards show a real preview image.
+     */
+    fun extractVideoThumbnailDataUri(uri: Uri): String? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+                ?: return null
+            val encoded = compressBitmapToDataUri(frame, initialMaxDim = 540, maxDataUriChars = 110_000)
+            frame.recycle()
+            encoded
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
         }
     }
 

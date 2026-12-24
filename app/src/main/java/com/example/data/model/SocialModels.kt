@@ -92,7 +92,8 @@ data class ReelItem(
     fun isLikedBy(userId: String): Boolean = userId in likeUids
     val hasPlayableVideo: Boolean get() = !videoUrl.isNullOrBlank() && (
         videoUrl.startsWith("https://", ignoreCase = true) ||
-            videoUrl.startsWith("content://", ignoreCase = true)
+            videoUrl.startsWith("content://", ignoreCase = true) ||
+            videoUrl.startsWith("file://", ignoreCase = true)
         )
     val engagementScore: Long get() = likeUids.size * 2L + commentCount * 3L + (viewCount / 5L)
 }
@@ -133,4 +134,17 @@ fun isValidHttpsUrl(url: String?): Boolean {
     if (url.isNullOrBlank()) return false
     val trimmed = url.trim()
     return trimmed.startsWith("https://", ignoreCase = true) && trimmed.length <= 1500
+}
+
+fun isValidMediaUrl(url: String?, maxDataUriChars: Int = 340_000): Boolean {
+    if (url.isNullOrBlank()) return false
+    val trimmed = url.trim()
+    return when {
+        trimmed.startsWith("https://", ignoreCase = true) -> trimmed.length <= 1500
+        trimmed.startsWith("file://", ignoreCase = true) -> trimmed.length <= 1500
+        trimmed.startsWith("content://", ignoreCase = true) -> trimmed.length <= 1500
+        trimmed.startsWith("data:image/", ignoreCase = true) && trimmed.contains("base64,") ->
+            trimmed.length <= maxDataUriChars
+        else -> false
+    }
 }

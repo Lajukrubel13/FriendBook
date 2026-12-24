@@ -262,7 +262,7 @@ class FriendBookRepository(
             val uid = requireUserId()
             path = "profiles/$uid"
             db.collection("profiles").document(uid)
-                .update(mapOf("avatarUrl" to photoUrl.take(1000), "updatedAt" to FieldValue.serverTimestamp()))
+                .update(mapOf("avatarUrl" to photoUrl.take(38_000), "updatedAt" to FieldValue.serverTimestamp()))
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -344,10 +344,10 @@ class FriendBookRepository(
                 "participantUids" to listOf(uid, targetId).sorted(),
                 "senderName" to (myProfile?.displayName ?: "FriendBook User"),
                 "senderUsername" to (myProfile?.username.orEmpty()),
-                "senderAvatarUrl" to myProfile?.avatarUrl,
+                "senderAvatarUrl" to myProfile?.avatarUrl?.takeIf { it.length <= 1000 },
                 "receiverName" to target.displayName,
                 "receiverUsername" to target.username,
-                "receiverAvatarUrl" to target.avatarUrl,
+                "receiverAvatarUrl" to target.avatarUrl?.takeIf { it.length <= 1000 },
                 "status" to "pending",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
@@ -446,7 +446,7 @@ class FriendBookRepository(
                 "blockedId" to targetId,
                 "displayName" to target.displayName.take(120),
                 "username" to target.username.take(60),
-                "avatarUrl" to target.avatarUrl,
+                "avatarUrl" to target.avatarUrl?.takeIf { it.length <= 1000 },
                 "createdAt" to FieldValue.serverTimestamp(),
             ).cleanMap()
             db.collection("users").document(uid).collection("blocked").document(targetId).set(payload).await()
@@ -974,8 +974,8 @@ class FriendBookRepository(
                 "participantUids" to listOf(uid, peerId).sorted(),
                 "callerName" to (myProfile?.displayName ?: "FriendBook User"),
                 "calleeName" to peer.displayName,
-                "callerAvatarUrl" to myProfile?.avatarUrl,
-                "calleeAvatarUrl" to peer.avatarUrl,
+                "callerAvatarUrl" to myProfile?.avatarUrl?.takeIf { it.length <= 1000 },
+                "calleeAvatarUrl" to peer.avatarUrl?.takeIf { it.length <= 1000 },
                 "callType" to callType,
                 "status" to "ringing",
                 "durationSeconds" to 0L,

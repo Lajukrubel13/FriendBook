@@ -19,6 +19,7 @@ import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
@@ -29,6 +30,7 @@ import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -102,6 +104,11 @@ class WebRtcCallManager(
     private val desiredMuted = AtomicBoolean(false)
     private val desiredCameraEnabled = AtomicBoolean(isVideoCall)
     private val desiredSpeakerOn = AtomicBoolean(isVideoCall)
+
+    private val localInstanceTag = UUID.randomUUID().toString().take(8)
+    private val localStreamId = "fb_stream_$localInstanceTag"
+    private val localAudioTrackId = "fb_audio_$localInstanceTag"
+    private val localVideoTrackId = "fb_video_$localInstanceTag"
 
     // Accessed strictly on rtcExecutor
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
@@ -222,10 +229,17 @@ class WebRtcCallManager(
             }
             val source = pcf.createAudioSource(audioConstraints)
             audioSource = source
-            val track = pcf.createAudioTrack("fb_audio_track", source)
+            val track = pcf.createAudioTrack(localAudioTrackId, source)
             track.setEnabled(!desiredMuted.get())
             localAudioTrack = track
-            pc.addTrack(track, listOf("fb_stream"))
+            val existingSender = pc.transceivers
+                .firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+                ?.sender
+            if (existingSender != null && existingSender.track() == null) {
+                existingSender.setTrack(track, false)
+            } else {
+                pc.addTrack(track, listOf(localStreamId))
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Could not attach local audio track", e)
             _mediaError.value = e.localizedMessage ?: "Microphone unavailable."
@@ -237,60 +251,94 @@ class WebRtcCallManager(
         val pc = peerConnection ?: return
         val egl = eglBase ?: return
         try {
-            val capturer = createCameraCapturer() ?: run {
+            val textureHelper = SurfaceTextureHelper.create("WebRtcCaptureThread", egl.eglBaseContext)
+            val source = pcf.createVideoSource(false)
+            val capturer = startBestCameraCapturer(textureHelper, source)
+            if (capturer == null) {
+                try { source.dispose() } catch (_: Throwable) {}
+                try { textureHelper.dispose() } catch (_: Throwable) {}
                 _mediaError.value = "No camera available on this device."
                 return
             }
-            videoCapturer = capturer
-            val textureHelper = SurfaceTextureHelper.create("WebRtcCaptureThread", egl.eglBaseContext)
-            surfaceTextureHelper = textureHelper
-            val source = pcf.createVideoSource(capturer.isScreencast)
-            videoSource = source
-            capturer.initialize(textureHelper, appContext, source.capturerObserver)
-            capturer.startCapture(640, 480, 30)
 
-            val track = pcf.createVideoTrack("fb_video_track", source)
+            surfaceTextureHelper = textureHelper
+            videoSource = source
+            videoCapturer = capturer
+
+            val track = pcf.createVideoTrack(localVideoTrackId, source)
             track.setEnabled(desiredCameraEnabled.get())
             _localVideoTrack.value = track
-            pc.addTrack(track, listOf("fb_stream"))
+
+            val existingVideoTransceiver = pc.transceivers
+                .firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+            if (existingVideoTransceiver != null) {
+                existingVideoTransceiver.sender.setTrack(track, false)
+                try {
+                    existingVideoTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Could not update video transceiver direction", e)
+                }
+            } else {
+                pc.addTrack(track, listOf(localStreamId))
+            }
             _mediaError.value = null
+            Log.d(TAG, "Local video track attached: id=$localVideoTrackId front=${_isFrontCamera.value}")
         } catch (e: Exception) {
             Log.e(TAG, "Could not attach local video track", e)
             _mediaError.value = e.localizedMessage ?: "Unable to start camera capture."
         }
     }
 
-    private fun createCameraCapturer(): CameraVideoCapturer? {
-        try {
-            val enumerator = Camera2Enumerator(appContext)
-            val devices = enumerator.deviceNames
-            devices.firstOrNull { enumerator.isFrontFacing(it) }?.let { name ->
-                _isFrontCamera.value = true
-                enumerator.createCapturer(name, null)?.let { return it }
+    private fun startBestCameraCapturer(
+        textureHelper: SurfaceTextureHelper,
+        source: VideoSource,
+    ): CameraVideoCapturer? {
+        val candidates = buildList {
+            try {
+                val c2 = Camera2Enumerator(appContext)
+                c2.deviceNames.firstOrNull { c2.isFrontFacing(it) }?.let { add(Triple(c2, it, true)) }
+                c2.deviceNames.firstOrNull { !c2.isFrontFacing(it) }?.let { add(Triple(c2, it, false)) }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Camera2 enumeration failed", e)
             }
-            devices.firstOrNull { !enumerator.isFrontFacing(it) }?.let { name ->
-                _isFrontCamera.value = false
-                enumerator.createCapturer(name, null)?.let { return it }
+            try {
+                val c1 = Camera1Enumerator(true)
+                c1.deviceNames.firstOrNull { c1.isFrontFacing(it) }?.let { add(Triple(c1, it, true)) }
+                c1.deviceNames.firstOrNull { !c1.isFrontFacing(it) }?.let { add(Triple(c1, it, false)) }
+            } catch (e: Throwable) {
+                Log.w(TAG, "Camera1 enumeration failed", e)
             }
-        } catch (e: Throwable) {
-            Log.w(TAG, "Camera2 capturer failed, trying Camera1 fallback", e)
         }
-        return try {
-            val enumerator = Camera1Enumerator(true)
-            val devices = enumerator.deviceNames
-            devices.firstOrNull { enumerator.isFrontFacing(it) }?.let { name ->
-                _isFrontCamera.value = true
-                enumerator.createCapturer(name, null)?.let { return it }
+
+        val profiles = listOf(
+            Triple(640, 480, 30),
+            Triple(640, 480, 15),
+            Triple(480, 360, 24),
+        )
+
+        for ((enumerator, deviceName, isFront) in candidates) {
+            val capturer = try {
+                enumerator.createCapturer(deviceName, null)
+            } catch (e: Throwable) {
+                Log.w(TAG, "createCapturer failed for $deviceName", e)
+                null
+            } ?: continue
+
+            for ((w, h, fps) in profiles) {
+                try {
+                    capturer.initialize(textureHelper, appContext, source.capturerObserver)
+                    capturer.startCapture(w, h, fps)
+                    _isFrontCamera.value = isFront
+                    Log.d(TAG, "Started camera $deviceName ($w x $h @ $fps, front=$isFront)")
+                    return capturer
+                } catch (e: Throwable) {
+                    Log.w(TAG, "startCapture failed on $deviceName ($w x $h @ $fps)", e)
+                    try { capturer.stopCapture() } catch (_: Throwable) {}
+                }
             }
-            devices.firstOrNull { !enumerator.isFrontFacing(it) }?.let { name ->
-                _isFrontCamera.value = false
-                enumerator.createCapturer(name, null)?.let { return it }
-            }
-            null
-        } catch (e: Throwable) {
-            Log.w(TAG, "Camera1 capturer fallback failed", e)
-            null
+            try { capturer.dispose() } catch (_: Throwable) {}
         }
+        return null
     }
 
     fun attachVideoSink(track: VideoTrack, sink: VideoSink) {
@@ -361,8 +409,23 @@ class WebRtcCallManager(
                 override fun onSetSuccess() {
                     runOnRtc {
                         remoteDescriptionSet.set(true)
+                        syncRemoteVideoTrack()
                         flushPendingRemoteCandidates()
                         val activePc = peerConnection ?: return@runOnRtc
+                        // Ensure local video track (if already captured) is bound to the video transceiver as SEND_RECV
+                        val localVideo = _localVideoTrack.value
+                        if (isVideoCall && localVideo != null) {
+                            activePc.transceivers
+                                .firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                                ?.let { tx ->
+                                    if (tx.sender.track() == null) {
+                                        tx.sender.setTrack(localVideo, false)
+                                    }
+                                    try {
+                                        tx.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                                    } catch (_: Throwable) {}
+                                }
+                        }
                         val constraints = MediaConstraints().apply {
                             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
                             mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", if (isVideoCall) "true" else "false"))
@@ -373,6 +436,7 @@ class WebRtcCallManager(
                                     val answerPc = peerConnection ?: return@runOnRtc
                                     answerPc.setLocalDescription(object : SimpleSdpObserver() {
                                         override fun onSetSuccess() {
+                                            syncRemoteVideoTrack()
                                             if (!released.get()) onLocalAnswer(desc.description)
                                         }
 
@@ -409,6 +473,7 @@ class WebRtcCallManager(
                 override fun onSetSuccess() {
                     runOnRtc {
                         remoteDescriptionSet.set(true)
+                        syncRemoteVideoTrack()
                         flushPendingRemoteCandidates()
                     }
                 }
@@ -516,6 +581,34 @@ class WebRtcCallManager(
         }
     }
 
+    private fun setRemoteVideoTrackSafely(track: VideoTrack?) {
+        if (released.get() || track == null) return
+        val local = _localVideoTrack.value
+        if (track === local || track.id() == localVideoTrackId) return
+        try { track.setEnabled(true) } catch (_: Throwable) {}
+        if (_remoteVideoTrack.value !== track) {
+            _remoteVideoTrack.value = track
+            Log.d(TAG, "Remote video track active: id=${track.id()}")
+        }
+    }
+
+    private fun syncRemoteVideoTrack() {
+        val pc = peerConnection ?: return
+        val local = _localVideoTrack.value
+        val candidate = pc.transceivers
+            .asSequence()
+            .filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+            .mapNotNull { it.receiver?.track() as? VideoTrack }
+            .firstOrNull { it !== local && it.id() != localVideoTrackId }
+            ?: pc.receivers
+                .asSequence()
+                .mapNotNull { it.track() as? VideoTrack }
+                .firstOrNull { it !== local && it.id() != localVideoTrackId }
+        if (candidate != null) {
+            setRemoteVideoTrackSafely(candidate)
+        }
+    }
+
     private val peerObserver = object : PeerConnection.Observer {
         override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
 
@@ -524,10 +617,27 @@ class WebRtcCallManager(
             Log.d(TAG, "ICE state: $state")
             when (state) {
                 PeerConnection.IceConnectionState.CONNECTED,
-                PeerConnection.IceConnectionState.COMPLETED -> _connectionState.value = WebRtcConnectionState.CONNECTED
+                PeerConnection.IceConnectionState.COMPLETED -> {
+                    _connectionState.value = WebRtcConnectionState.CONNECTED
+                    runOnRtc { syncRemoteVideoTrack() }
+                }
                 PeerConnection.IceConnectionState.DISCONNECTED -> _connectionState.value = WebRtcConnectionState.RECONNECTING
                 PeerConnection.IceConnectionState.FAILED -> _connectionState.value = WebRtcConnectionState.FAILED
                 PeerConnection.IceConnectionState.CHECKING -> _connectionState.value = WebRtcConnectionState.CONNECTING
+                else -> Unit
+            }
+        }
+
+        override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
+            if (released.get()) return
+            Log.d(TAG, "PC state: $newState")
+            when (newState) {
+                PeerConnection.PeerConnectionState.CONNECTED -> {
+                    _connectionState.value = WebRtcConnectionState.CONNECTED
+                    runOnRtc { syncRemoteVideoTrack() }
+                }
+                PeerConnection.PeerConnectionState.DISCONNECTED -> _connectionState.value = WebRtcConnectionState.RECONNECTING
+                PeerConnection.PeerConnectionState.FAILED -> _connectionState.value = WebRtcConnectionState.FAILED
                 else -> Unit
             }
         }
@@ -545,19 +655,14 @@ class WebRtcCallManager(
 
         override fun onAddStream(stream: MediaStream?) {
             if (released.get()) return
-            val track = stream?.videoTracks?.firstOrNull()
-            if (track != null) {
-                try { track.setEnabled(true) } catch (_: Exception) {}
-                _remoteVideoTrack.value = track
-            }
+            stream?.videoTracks?.firstOrNull()?.let { setRemoteVideoTrackSafely(it) }
         }
 
         override fun onTrack(transceiver: RtpTransceiver?) {
             if (released.get()) return
             val track = transceiver?.receiver?.track()
             if (track is VideoTrack) {
-                try { track.setEnabled(true) } catch (_: Exception) {}
-                _remoteVideoTrack.value = track
+                setRemoteVideoTrackSafely(track)
             }
         }
 
@@ -565,8 +670,7 @@ class WebRtcCallManager(
             if (released.get()) return
             val track = receiver?.track()
             if (track is VideoTrack) {
-                try { track.setEnabled(true) } catch (_: Exception) {}
-                _remoteVideoTrack.value = track
+                setRemoteVideoTrackSafely(track)
             }
         }
 

@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.config.AppBackendConfig
+import com.example.data.media.resolveImageModel
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppPreferences
 import com.example.data.model.AppThemeMode
@@ -134,9 +135,23 @@ fun ProfileScreen(
     var selectedStory by remember { mutableStateOf<StoryNote?>(null) }
     var showCreateStory by remember { mutableStateOf(false) }
 
+    val fallbackPhotoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri -> if (uri != null) onUploadPhoto(uri) }
+
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) onUploadPhoto(uri) }
+
+    val launchPhotoPicker: () -> Unit = {
+        try {
+            photoPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        } catch (_: Exception) {
+            fallbackPhotoPicker.launch("image/*")
+        }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -258,20 +273,23 @@ fun ProfileScreen(
                             size = 90.dp,
                         )
                     }
-                    Surface(
-                        onClick = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary,
+                    Box(
                         modifier = Modifier
-                            .offset(x = (-2).dp, y = (-2).dp)
-                            .size(32.dp)
-                            .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
+                            .offset(x = 6.dp, y = 6.dp)
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = launchPhotoPicker)
+                            .testTag("profile_change_photo_button"),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.AddAPhoto,
                                 contentDescription = strings.changePhoto,
@@ -491,7 +509,7 @@ fun ProfileScreen(
                                 ) {
                                     if (post.hasImage) {
                                         AsyncImage(
-                                            model = post.mediaUrl,
+                                            model = resolveImageModel(post.mediaUrl),
                                             contentDescription = post.content,
                                             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),
@@ -708,7 +726,7 @@ fun ProfileScreen(
                                     ) {
                                         if (post.hasImage) {
                                             AsyncImage(
-                                                model = post.mediaUrl,
+                                                model = resolveImageModel(post.mediaUrl),
                                                 contentDescription = post.content,
                                                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize(),

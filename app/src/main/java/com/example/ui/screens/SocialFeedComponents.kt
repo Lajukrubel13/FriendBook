@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -67,6 +71,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -96,6 +101,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.media.resolveImageModel
 import com.example.data.model.PostComment
 import com.example.data.model.SocialPost
 import com.example.data.model.StoryNote
@@ -641,7 +647,7 @@ fun SocialPostCard(
                 when {
                     post.hasImage -> {
                         AsyncImage(
-                            model = post.mediaUrl,
+                            model = resolveImageModel(post.mediaUrl),
                             contentDescription = post.content,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -702,7 +708,7 @@ fun SocialPostCard(
                                 ) {
                                     if (!post.thumbnailUrl.isNullOrBlank()) {
                                         AsyncImage(
-                                            model = post.thumbnailUrl,
+                                            model = resolveImageModel(post.thumbnailUrl),
                                             contentDescription = post.content,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),
@@ -996,6 +1002,7 @@ fun CreatePostDialog(
         mediaUrl: String?,
         mediaType: String,
         category: String?,
+        localMediaUri: Uri?,
     ) -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -1005,8 +1012,65 @@ fun CreatePostDialog(
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var mediaType by remember(initialMediaType) { mutableStateOf(initialMediaType) } // "none", "image", "video"
     var mediaUrl by remember { mutableStateOf("") }
+    var pickedMediaUri by remember { mutableStateOf<Uri?>(null) }
 
-    val mediaUrlValid = mediaType == "none" || mediaUrl.isBlank() || isValidHttpsUrl(mediaUrl)
+    val fallbackPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            pickedMediaUri = uri
+            mediaUrl = ""
+            mediaType = "image"
+        }
+    }
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            pickedMediaUri = uri
+            mediaUrl = ""
+            mediaType = "image"
+        }
+    }
+
+    val fallbackVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            pickedMediaUri = uri
+            mediaUrl = ""
+            mediaType = "video"
+        }
+    }
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            pickedMediaUri = uri
+            mediaUrl = ""
+            mediaType = "video"
+        }
+    }
+
+    val openGalleryPicker: () -> Unit = {
+        if (mediaType == "video") {
+            try {
+                videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+            } catch (_: Exception) {
+                fallbackVideoPicker.launch("video/*")
+            }
+        } else {
+            try {
+                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            } catch (_: Exception) {
+                fallbackPhotoPicker.launch("image/*")
+            }
+        }
+    }
+
+    val hasValidRemoteUrl = mediaType != "none" && isValidHttpsUrl(mediaUrl)
+    val mediaUrlValid = mediaType == "none" || pickedMediaUri != null || mediaUrl.isBlank() || isValidHttpsUrl(mediaUrl)
+    val canPublish = (text.isNotBlank() || pickedMediaUri != null || hasValidRemoteUrl) && mediaUrlValid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1026,38 +1090,129 @@ fun CreatePostDialog(
                     modifier = Modifier.fillMaxWidth().testTag("create_post_input"),
                 )
 
-                // Media type toggle: Text / Photo URL / Video URL
+                // Media type toggle: Text / Photo / Video
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = mediaType == "none",
-                        onClick = { mediaType = "none"; mediaUrl = "" },
+                        onClick = {
+                            mediaType = "none"
+                            mediaUrl = ""
+                            pickedMediaUri = null
+                        },
                         label = { Text("Text", style = MaterialTheme.typography.labelSmall) },
                     )
                     FilterChip(
                         selected = mediaType == "image",
-                        onClick = { mediaType = "image" },
+                        onClick = {
+                            if (mediaType != "image") pickedMediaUri = null
+                            mediaType = "image"
+                        },
                         leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = { Text("Photo", style = MaterialTheme.typography.labelSmall) },
                     )
                     FilterChip(
                         selected = mediaType == "video",
-                        onClick = { mediaType = "video" },
+                        onClick = {
+                            if (mediaType != "video") pickedMediaUri = null
+                            mediaType = "video"
+                        },
                         leadingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(16.dp)) },
                         label = { Text("Video", style = MaterialTheme.typography.labelSmall) },
                     )
                 }
 
                 if (mediaType != "none") {
+                    OutlinedButton(
+                        onClick = openGalleryPicker,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(if (mediaType == "video") "pick_post_video_button" else "pick_post_photo_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (mediaType == "video") Icons.Rounded.VideoLibrary else Icons.Rounded.Image,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (pickedMediaUri != null) {
+                                if (mediaType == "video") "Change Video from Gallery" else "Change Photo from Gallery"
+                            } else {
+                                if (mediaType == "video") "Choose Video from Gallery" else "Choose Photo from Gallery"
+                            },
+                        )
+                    }
+
+                    pickedMediaUri?.let { uri ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(170.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                        ) {
+                            if (mediaType == "video") {
+                                InlineVideoPlayer(
+                                    videoUrl = uri.toString(),
+                                    isPlaying = true,
+                                    isMuted = true,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "Selected photo preview",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                            IconButton(
+                                onClick = { pickedMediaUri = null },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(48.dp)
+                                    .testTag("clear_picked_post_media"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.65f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = strings.cancel,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (mediaType == "video") {
+                            Text(
+                                text = strings.localVideoStorageNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = mediaUrl,
-                        onValueChange = { mediaUrl = it },
+                        onValueChange = {
+                            mediaUrl = it
+                            if (it.isNotBlank()) pickedMediaUri = null
+                        },
                         placeholder = {
                             Text(if (mediaType == "image") strings.photoUrlHint else strings.videoUrlHint)
                         },
                         singleLine = true,
                         isError = !mediaUrlValid,
                         supportingText = if (!mediaUrlValid) {
-                            { Text("Enter a direct https:// link") }
+                            { Text("Enter a direct https:// link or pick from Gallery") }
                         } else null,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().testTag("create_post_media_url"),
@@ -1117,12 +1272,15 @@ fun CreatePostDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val cleanUrl = mediaUrl.trim().takeIf { mediaType != "none" && isValidHttpsUrl(it) }
-                    val finalType = if (cleanUrl != null) mediaType else "none"
-                    onSubmit(text, selectedMood, selectedStyle, cleanUrl, finalType, selectedCategory)
+                    val localUri = pickedMediaUri.takeIf { mediaType != "none" }
+                    val cleanUrl = if (localUri == null) {
+                        mediaUrl.trim().takeIf { mediaType != "none" && isValidHttpsUrl(it) }
+                    } else null
+                    val finalType = if (localUri != null || cleanUrl != null) mediaType else "none"
+                    onSubmit(text, selectedMood, selectedStyle, cleanUrl, finalType, selectedCategory, localUri)
                     onDismiss()
                 },
-                enabled = text.isNotBlank() && mediaUrlValid,
+                enabled = canPublish,
                 modifier = Modifier.testTag("publish_post_button"),
             ) {
                 Text(strings.postNow)

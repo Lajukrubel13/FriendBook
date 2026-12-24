@@ -2,12 +2,15 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,8 +46,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,12 +98,12 @@ fun CallOverlayScreen(
     val context = LocalContext.current
     val isVideo = call.record.callType == "video"
 
-    var hasAudioPermission by remember {
+    var hasAudioPermission by remember(call.record.id) {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         )
     }
-    var hasCameraPermission by remember {
+    var hasCameraPermission by remember(call.record.id) {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
@@ -117,12 +122,17 @@ fun CallOverlayScreen(
         permissionsResolved = true
     }
 
-    LaunchedEffect(call.record.id, isVideo) {
+    LaunchedEffect(call.record.id, call.isAccepted, isVideo) {
+        val audioGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val cameraGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        hasAudioPermission = audioGranted
+        hasCameraPermission = cameraGranted
         val needed = buildList {
-            if (!hasAudioPermission) add(Manifest.permission.RECORD_AUDIO)
-            if (isVideo && !hasCameraPermission) add(Manifest.permission.CAMERA)
+            if (!audioGranted) add(Manifest.permission.RECORD_AUDIO)
+            if (isVideo && !cameraGranted) add(Manifest.permission.CAMERA)
         }
         if (needed.isNotEmpty()) {
+            permissionsResolved = false
             permLauncher.launch(needed.toTypedArray())
         } else {
             permissionsResolved = true
@@ -138,22 +148,39 @@ fun CallOverlayScreen(
     val mm = "%02d".format(call.durationSeconds / 60)
     val ss = "%02d".format(call.durationSeconds % 60)
     val eglContext = call.eglBaseContext
-    val showRemoteVideo = isVideo && call.remoteVideoTrack != null && eglContext != null
+    val remoteTrack = call.remoteVideoTrack?.takeIf { it !== call.localVideoTrack }
+    val showRemoteVideo = isVideo && remoteTrack != null && eglContext != null
     val showLocalVideo = isVideo && call.isCameraOn && hasCameraPermission && call.localVideoTrack != null && eglContext != null
     val hasAnyVideo = showRemoteVideo || showLocalVideo
+
+    var hasRemoteFirstFrame by remember(call.record.id, remoteTrack) { mutableStateOf(false) }
+    var swapMainAndPip by remember(call.record.id) { mutableStateOf(false) }
+    LaunchedEffect(showRemoteVideo, showLocalVideo) {
+        if (!showRemoteVideo || !showLocalVideo) {
+            swapMainAndPip = false
+        }
+    }
+
+    val showRemoteMain = showRemoteVideo && !swapMainAndPip
+    val showLocalMain = showLocalVideo && (!showRemoteVideo || swapMainAndPip)
+    val showPip = showRemoteVideo && showLocalVideo
+    val showRemoteInPip = showPip && swapMainAndPip
+    val isHeaderCompact = showRemoteVideo
 
     val statusText = when {
         call.connectionState == WebRtcConnectionState.FAILED -> "Connection failed"
         call.connectionState == WebRtcConnectionState.RECONNECTING -> strings.reconnecting
+        call.isAccepted && isVideo && !showRemoteVideo -> "Waiting for ${call.peer.displayName}'s video… • $mm:$ss"
+        call.isAccepted && isVideo && showRemoteVideo && !hasRemoteFirstFrame -> "Connecting video… • $mm:$ss"
         call.isAccepted && call.connectionState == WebRtcConnectionState.CONNECTED -> "${strings.callAccepted} • $mm:$ss"
-        call.isAccepted && isVideo && !showRemoteVideo -> "Waiting for video… • $mm:$ss"
         call.isAccepted -> "Connecting… • $mm:$ss"
         call.isIncoming -> strings.incomingCall
         else -> strings.calling
     }
 
     val badgeText = when {
-        showRemoteVideo -> "Live HD"
+        showRemoteVideo && hasRemoteFirstFrame -> "Live HD"
+        showRemoteVideo && !hasRemoteFirstFrame -> "Connecting video…"
         call.connectionState == WebRtcConnectionState.CONNECTED -> "Connected"
         call.connectionState == WebRtcConnectionState.RECONNECTING -> "Reconnecting"
         call.connectionState == WebRtcConnectionState.FAILED -> "Failed"
@@ -162,8 +189,10 @@ fun CallOverlayScreen(
     }
 
     val badgeColor = when {
-        showRemoteVideo || call.connectionState == WebRtcConnectionState.CONNECTED -> FriendEmeraldOnline
+        showRemoteVideo && hasRemoteFirstFrame -> FriendEmeraldOnline
+        call.connectionState == WebRtcConnectionState.CONNECTED -> FriendEmeraldOnline
         call.connectionState == WebRtcConnectionState.FAILED -> FriendRoseDanger
+        showRemoteVideo && !hasRemoteFirstFrame -> Color(0xFFF59E0B)
         call.connectionState == WebRtcConnectionState.RECONNECTING -> Color(0xFFF59E0B)
         else -> Color.White.copy(alpha = 0.25f)
     }
@@ -177,20 +206,52 @@ fun CallOverlayScreen(
                 )
             ),
     ) {
-        // Primary full-screen video: remote peer when connected, else local preview while ringing/connecting
-        when {
-            showRemoteVideo -> {
+        // Primary full-screen video: keyed strictly so remote/local never reuse the same SurfaceViewRenderer
+        if (showRemoteMain && remoteTrack != null && eglContext != null) {
+            key("remote_main_${remoteTrack.id()}_$remoteTrack") {
                 WebRtcVideoSurface(
-                    track = call.remoteVideoTrack,
+                    track = remoteTrack,
                     eglContext = eglContext,
                     mirror = false,
                     isOverlay = false,
                     onAttachSink = onAttachSink,
                     onDetachSink = onDetachSink,
+                    onFirstFrameRendered = { hasRemoteFirstFrame = true },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            showLocalVideo -> {
+            if (!hasRemoteFirstFrame) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0xFF2E1065).copy(alpha = 0.85f),
+                                    Color(0xFF140E1F).copy(alpha = 0.92f),
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        UserAvatar(
+                            name = call.peer.displayName,
+                            photoUrl = call.peer.avatarUrl,
+                            size = 96.dp,
+                            modifier = Modifier.border(2.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Connecting video…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.9f),
+                        )
+                    }
+                }
+            }
+        } else if (showLocalMain && call.localVideoTrack != null && eglContext != null) {
+            key("local_main_${call.localVideoTrack.id()}_${call.localVideoTrack}") {
                 WebRtcVideoSurface(
                     track = call.localVideoTrack,
                     eglContext = eglContext,
@@ -220,8 +281,15 @@ fun CallOverlayScreen(
             )
         }
 
-        // Floating Picture-in-Picture self-preview when remote video occupies full screen
-        if (showRemoteVideo && showLocalVideo) {
+        // Floating Picture-in-Picture window: tap to swap local & remote video feeds
+        if (showPip && eglContext != null && remoteTrack != null && call.localVideoTrack != null) {
+            val pipTrack = if (showRemoteInPip) remoteTrack else call.localVideoTrack
+            val pipKey = if (showRemoteInPip) {
+                "remote_pip_${remoteTrack.id()}_$remoteTrack"
+            } else {
+                "local_pip_${call.localVideoTrack.id()}_${call.localVideoTrack}"
+            }
+            val pipLabel = if (showRemoteInPip) call.peer.displayName else "You"
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 shadowElevation = 10.dp,
@@ -231,19 +299,46 @@ fun CallOverlayScreen(
                     .statusBarsPadding()
                     .padding(top = 18.dp, end = 16.dp)
                     .size(width = 112.dp, height = 156.dp)
-                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(18.dp)),
+                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable { swapMainAndPip = !swapMainAndPip }
+                    .testTag("call_pip_swap_surface"),
             ) {
-                WebRtcVideoSurface(
-                    track = call.localVideoTrack,
-                    eglContext = eglContext,
-                    mirror = call.isFrontCamera,
-                    isOverlay = true,
-                    onAttachSink = onAttachSink,
-                    onDetachSink = onDetachSink,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(18.dp)),
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    key(pipKey) {
+                        WebRtcVideoSurface(
+                            track = pipTrack,
+                            eglContext = eglContext,
+                            mirror = if (showRemoteInPip) false else call.isFrontCamera,
+                            isOverlay = true,
+                            onAttachSink = onAttachSink,
+                            onDetachSink = onDetachSink,
+                            onFirstFrameRendered = if (showRemoteInPip) {
+                                { hasRemoteFirstFrame = true }
+                            } else {
+                                null
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(18.dp)),
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 8.dp),
+                    ) {
+                        Text(
+                            text = pipLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -253,12 +348,12 @@ fun CallOverlayScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = if (showRemoteVideo) Alignment.Start else Alignment.CenterHorizontally,
+            horizontalAlignment = if (isHeaderCompact) Alignment.Start else Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Column(
-                horizontalAlignment = if (showRemoteVideo) Alignment.Start else Alignment.CenterHorizontally,
-                modifier = if (showRemoteVideo) Modifier.padding(end = 128.dp) else Modifier.fillMaxWidth(),
+                horizontalAlignment = if (isHeaderCompact) Alignment.Start else Alignment.CenterHorizontally,
+                modifier = if (isHeaderCompact) Modifier.padding(end = 128.dp) else Modifier.fillMaxWidth(),
             ) {
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -277,6 +372,19 @@ fun CallOverlayScreen(
                         ) {
                             Text(
                                 text = badgeText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    if (showLocalMain && showRemoteVideo) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.55f),
+                        ) {
+                            Text(
+                                text = "You",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -439,8 +547,12 @@ private fun WebRtcVideoSurface(
     onAttachSink: (VideoTrack, VideoSink) -> Unit,
     onDetachSink: (VideoTrack, VideoSink) -> Unit,
     modifier: Modifier = Modifier,
+    onFirstFrameRendered: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val currentTrack by rememberUpdatedState(track)
+    val currentOnFirstFrame by rememberUpdatedState(onFirstFrameRendered)
     val renderer = remember(eglContext, isOverlay) {
         SurfaceViewRenderer(context).apply {
             id = if (isOverlay) R.id.webrtc_local_surface else R.id.webrtc_remote_surface
@@ -451,8 +563,20 @@ private fun WebRtcVideoSurface(
 
     DisposableEffect(renderer, eglContext) {
         isReleased = false
+        val events = object : RendererCommon.RendererEvents {
+            override fun onFirstFrameRendered() {
+                mainHandler.post {
+                    if (!isReleased) {
+                        currentOnFirstFrame?.invoke()
+                    }
+                }
+            }
+
+            override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
+            }
+        }
         try {
-            renderer.init(eglContext, null)
+            renderer.init(eglContext, events)
             // Keep SurfaceView buffer size aligned with the actual layout size to avoid BLASTBufferQueue rejections
             renderer.setEnableHardwareScaler(false)
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
@@ -462,8 +586,13 @@ private fun WebRtcVideoSurface(
         }
         onDispose {
             isReleased = true
-            if (track != null) {
-                onDetachSink(track, renderer)
+            val latestTrack = currentTrack
+            if (latestTrack != null) {
+                onDetachSink(latestTrack, renderer)
+            }
+            try {
+                renderer.clearImage()
+            } catch (_: Throwable) {
             }
             try {
                 renderer.release()
@@ -488,6 +617,12 @@ private fun WebRtcVideoSurface(
         onDispose {
             if (track != null) {
                 onDetachSink(track, renderer)
+            }
+            if (!isReleased) {
+                try {
+                    renderer.clearImage()
+                } catch (_: Throwable) {
+                }
             }
         }
     }

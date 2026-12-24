@@ -40,7 +40,7 @@ service cloud.firestore {
              data.fullName is string && data.fullName.size() <= 100 &&
              data.username is string && data.username.size() >= 1 && data.username.size() <= 40 &&
              isOptString(data, 'searchKey', 200) &&
-             isOptString(data, 'avatarUrl', 1000) &&
+             isOptString(data, 'avatarUrl', 40000) &&
              isOptString(data, 'bio', 280) &&
              (!('online' in data) || data.online is bool) &&
              (!('showOnlineStatus' in data) || data.showOnlineStatus is bool) &&
@@ -194,7 +194,7 @@ service cloud.firestore {
              data.content is string && data.content.size() >= 1 && data.content.size() <= 1500 &&
              isOptString(data, 'mood', 40) &&
              data.styleKey in ['classic', 'ocean', 'sunset', 'emerald', 'midnight'] &&
-             isOptString(data, 'mediaUrl', 1500) &&
+             isOptString(data, 'mediaUrl', 350000) &&
              (!('mediaType' in data) || data.mediaType in ['none', 'image', 'video']) &&
              isOptString(data, 'category', 40) &&
              (!('hashtags' in data) || (data.hashtags is list && data.hashtags.size() <= 10)) &&
@@ -231,7 +231,7 @@ service cloud.firestore {
              isOptString(data, 'authorAvatarUrl', 1000) &&
              data.caption is string && data.caption.size() >= 1 && data.caption.size() <= 600 &&
              isOptString(data, 'videoUrl', 1500) &&
-             isOptString(data, 'thumbnailUrl', 1500) &&
+             isOptString(data, 'thumbnailUrl', 200000) &&
              isOptString(data, 'audioTitle', 120) &&
              data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
              (!('hashtags' in data) || (data.hashtags is list && data.hashtags.size() <= 10)) &&

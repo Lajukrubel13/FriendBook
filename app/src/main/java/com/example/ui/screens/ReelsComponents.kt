@@ -117,6 +117,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.media.resolveImageModel
 import com.example.data.model.ReelComment
 import com.example.data.model.ReelItem
 import com.example.data.model.StarterMediaCatalog
@@ -266,7 +267,7 @@ fun InlineVideoPlayer(
         // Smooth thumbnail backdrop until first video frame renders or on error
         if ((!hasRenderedFrame || hasError) && !thumbnailUrl.isNullOrBlank()) {
             AsyncImage(
-                model = thumbnailUrl,
+                model = resolveImageModel(thumbnailUrl),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -464,7 +465,7 @@ fun ReelGridCard(
     ) {
         if (!reel.thumbnailUrl.isNullOrBlank()) {
             AsyncImage(
-                model = reel.thumbnailUrl,
+                model = resolveImageModel(reel.thumbnailUrl),
                 contentDescription = reel.caption,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -738,7 +739,7 @@ fun ReelsViewerDialog(
                     } else {
                         if (!reel.thumbnailUrl.isNullOrBlank()) {
                             AsyncImage(
-                                model = reel.thumbnailUrl,
+                                model = resolveImageModel(reel.thumbnailUrl),
                                 contentDescription = reel.caption,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize(),
@@ -1185,6 +1186,7 @@ fun CreateReelDialog(
         audioTitle: String?,
         category: String,
         styleKey: String,
+        localVideoUri: Uri?,
     ) -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -1196,15 +1198,26 @@ fun CreateReelDialog(
     var selectedStyle by remember { mutableStateOf("ocean") }
     var pickedLocalVideoUri by remember { mutableStateOf<Uri?>(null) }
 
+    val fallbackVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            pickedLocalVideoUri = uri
+            videoUrl = ""
+        }
+    }
+
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
             pickedLocalVideoUri = uri
+            videoUrl = ""
         }
     }
 
-    val urlIsValid = videoUrl.isBlank() || isValidHttpsUrl(videoUrl)
+    val urlIsValid = pickedLocalVideoUri != null || videoUrl.isBlank() || isValidHttpsUrl(videoUrl)
+    val canPublish = (caption.isNotBlank() || pickedLocalVideoUri != null || isValidHttpsUrl(videoUrl)) && urlIsValid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1255,14 +1268,18 @@ fun CreateReelDialog(
 
                 OutlinedButton(
                     onClick = {
-                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        try {
+                            videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                        } catch (_: Exception) {
+                            fallbackVideoPicker.launch("video/*")
+                        }
                     },
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("pick_reel_video_button"),
                 ) {
                     Icon(Icons.Rounded.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Preview Video from Gallery")
+                    Text(if (pickedLocalVideoUri != null) "Change Video from Gallery" else "Choose Video from Gallery")
                 }
 
                 Text(
@@ -1365,17 +1382,19 @@ fun CreateReelDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val localUri = pickedLocalVideoUri
                     onSubmit(
                         caption,
-                        videoUrl.trim().takeIf { isValidHttpsUrl(it) },
+                        if (localUri == null) videoUrl.trim().takeIf { isValidHttpsUrl(it) } else null,
                         thumbnailUrl.trim().takeIf { isValidHttpsUrl(it) },
                         audioTitle.trim().ifBlank { null },
                         selectedCategory,
                         selectedStyle,
+                        localUri,
                     )
                     onDismiss()
                 },
-                enabled = caption.isNotBlank() && urlIsValid,
+                enabled = canPublish,
                 modifier = Modifier.testTag("publish_reel_button"),
             ) {
                 Text(strings.postNow)

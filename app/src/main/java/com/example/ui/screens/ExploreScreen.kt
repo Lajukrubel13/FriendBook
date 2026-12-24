@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.media.resolveImageModel
 import com.example.data.model.BlockedUser
 import com.example.data.model.FriendRequest
 import com.example.data.model.PostComment
@@ -788,7 +789,7 @@ private fun ExploreMosaicTile(
             is ExploreGridTile.PostTile -> {
                 if (tile.post.hasImage) {
                     AsyncImage(
-                        model = tile.post.mediaUrl,
+                        model = resolveImageModel(tile.post.mediaUrl),
                         contentDescription = tile.post.content,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -838,7 +839,7 @@ private fun ExploreMosaicTile(
             is ExploreGridTile.ReelTile -> {
                 if (!tile.reel.thumbnailUrl.isNullOrBlank()) {
                     AsyncImage(
-                        model = tile.reel.thumbnailUrl,
+                        model = resolveImageModel(tile.reel.thumbnailUrl),
                         contentDescription = tile.reel.caption,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),

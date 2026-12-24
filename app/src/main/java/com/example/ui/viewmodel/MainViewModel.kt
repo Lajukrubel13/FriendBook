@@ -35,9 +35,11 @@ import com.example.data.webrtc.WebRtcCallManager
 import com.example.data.webrtc.WebRtcConnectionState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.webrtc.EglBase
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
@@ -139,12 +141,21 @@ class FriendBookViewModel(
     private val rawPosts: Flow<List<SocialPost>> = socialRepository.observePosts(currentUserId)
         .handleStreamError("posts", emptyList())
 
+    private val _localPostThumbnails = MutableStateFlow<Map<String, String>>(emptyMap())
+
     val posts: StateFlow<List<SocialPost>> = combine(
         rawPosts,
         _remoteReels,
         _localStarterLikedIds,
         _localStarterPostComments,
-    ) { livePosts, remoteList, likedIds, localComments ->
+        _localPostThumbnails,
+    ) { livePosts, remoteList, likedIds, localComments, localThumbs ->
+        val hydratedLivePosts = livePosts.map { p ->
+            val thumb = p.mediaUrl?.let { localThumbs[it] }
+            if (p.hasVideo && p.thumbnailUrl.isNullOrBlank() && thumb != null) {
+                p.copy(thumbnailUrl = thumb)
+            } else p
+        }
         val remoteVideoPosts = remoteList.map { r ->
             SocialPost(
                 id = r.id,
@@ -176,7 +187,7 @@ class FriendBookViewModel(
                 commentCount = commentList.size.toLong(),
             )
         }
-        livePosts + combinedStarter
+        hydratedLivePosts + combinedStarter
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), baseStarterPosts)
 
     val videoPosts: StateFlow<List<SocialPost>> = posts
@@ -829,8 +840,29 @@ class FriendBookViewModel(
         }
     }
 
-    fun onPickProfilePhoto(@Suppress("UNUSED_PARAMETER") uri: Uri) {
-        _feedbackMessage.value = "Custom photo upload requires enabling Firebase Storage in the Firebase Console. Your Google profile photo is shown automatically."
+    fun onPickProfilePhoto(uri: Uri) {
+        viewModelScope.launch {
+            _busy.value = true
+            val encodedResult = withContext(Dispatchers.IO) {
+                repository.mediaHelper.encodeImageToDataUri(
+                    uri = uri,
+                    maxDimensionPx = 220,
+                    maxDataUriChars = 30_000,
+                )
+            }
+            encodedResult.fold(
+                onSuccess = { dataUri ->
+                    repository.updateProfilePhotoUrl(dataUri).fold(
+                        onSuccess = { _feedbackMessage.value = "Profile photo updated!" },
+                        onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not save profile photo." },
+                    )
+                },
+                onFailure = {
+                    _feedbackMessage.value = it.localizedMessage ?: "Could not process selected photo."
+                },
+            )
+            _busy.value = false
+        }
     }
 
     fun markNotificationRead(id: String) {
@@ -959,9 +991,10 @@ class FriendBookViewModel(
             }.collect { snap ->
                 val latest = _activeCall.value
                 if (latest != null && latest.record.id == callId) {
+                    val safeRemoteTrack = snap.remoteTrack?.takeIf { it !== snap.localTrack }
                     _activeCall.value = latest.copy(
                         localVideoTrack = snap.localTrack,
-                        remoteVideoTrack = snap.remoteTrack,
+                        remoteVideoTrack = safeRemoteTrack,
                         connectionState = snap.connState,
                         mediaError = snap.mediaErr,
                         isFrontCamera = snap.isFront,
@@ -1004,9 +1037,8 @@ class FriendBookViewModel(
             repository.updateCallState(current.record.id, "accepted", durationSeconds = 0L)
         }
         startCallTimer(current.record.id)
-        if (lastAudioPerm || lastCameraPerm) {
-            onCallPermissionsReady(current.record.id, lastAudioPerm, lastCameraPerm)
-        }
+        // CallOverlayScreen's LaunchedEffect triggers onCallPermissionsReady with verified live
+        // RECORD_AUDIO + CAMERA grants so the callee never sends an answer before camera access is ready.
     }
 
     fun endActiveCall(reject: Boolean = false) {
@@ -1073,20 +1105,74 @@ class FriendBookViewModel(
         mediaUrl: String? = null,
         mediaType: String = "none",
         category: String? = null,
+        localMediaUri: Uri? = null,
     ) {
         viewModelScope.launch {
-            socialRepository.createPost(
-                author = currentProfile.value,
-                content = content,
-                mood = mood,
-                styleKey = styleKey,
-                mediaUrl = mediaUrl,
-                mediaType = mediaType,
-                category = category,
-            ).fold(
-                onSuccess = { _feedbackMessage.value = "Post shared!" },
-                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not publish post." },
-            )
+            _busy.value = true
+            try {
+                var resolvedMediaUrl = mediaUrl
+                var resolvedMediaType = mediaType
+                var uploadedLocalVideo = false
+
+                if (localMediaUri != null && mediaType == "image") {
+                    _feedbackMessage.value = "Uploading photo..."
+                    val encoded = withContext(Dispatchers.IO) {
+                        repository.mediaHelper.encodeImageToDataUri(
+                            uri = localMediaUri,
+                            maxDimensionPx = 820,
+                            maxDataUriChars = 220_000,
+                        )
+                    }
+                    encoded.onSuccess { dataUri ->
+                        resolvedMediaUrl = dataUri
+                        resolvedMediaType = "image"
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.localizedMessage ?: "Could not process selected photo."
+                        return@launch
+                    }
+                } else if (localMediaUri != null && mediaType == "video") {
+                    _feedbackMessage.value = "Saving video..."
+                    val copied = withContext(Dispatchers.IO) {
+                        val fileRes = repository.mediaHelper.copyVideoToLocalStorage(localMediaUri)
+                        val thumb = fileRes.getOrNull()?.let {
+                            repository.mediaHelper.extractVideoThumbnailDataUri(Uri.parse(it))
+                        } ?: repository.mediaHelper.extractVideoThumbnailDataUri(localMediaUri)
+                        fileRes to thumb
+                    }
+                    copied.first.onSuccess { localFileUri ->
+                        resolvedMediaUrl = localFileUri
+                        resolvedMediaType = "video"
+                        uploadedLocalVideo = true
+                        copied.second?.let { thumbDataUri ->
+                            _localPostThumbnails.value = _localPostThumbnails.value + (localFileUri to thumbDataUri)
+                        }
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.localizedMessage ?: "Could not save selected video."
+                        return@launch
+                    }
+                }
+
+                socialRepository.createPost(
+                    author = currentProfile.value,
+                    content = content,
+                    mood = mood,
+                    styleKey = styleKey,
+                    mediaUrl = resolvedMediaUrl,
+                    mediaType = resolvedMediaType,
+                    category = category,
+                ).fold(
+                    onSuccess = {
+                        _feedbackMessage.value = when {
+                            uploadedLocalVideo -> "Video posted! (Cross-device video sync needs Firebase Storage.)"
+                            resolvedMediaType == "image" && localMediaUri != null -> "Photo uploaded & shared!"
+                            else -> "Post shared!"
+                        }
+                    },
+                    onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not publish post." },
+                )
+            } finally {
+                _busy.value = false
+            }
         }
     }
 
@@ -1234,20 +1320,57 @@ class FriendBookViewModel(
         audioTitle: String?,
         category: String,
         styleKey: String,
+        localVideoUri: Uri? = null,
     ) {
         viewModelScope.launch {
-            socialRepository.createReel(
-                author = currentProfile.value,
-                caption = caption,
-                videoUrl = videoUrl,
-                thumbnailUrl = thumbnailUrl,
-                audioTitle = audioTitle,
-                category = category,
-                styleKey = styleKey,
-            ).fold(
-                onSuccess = { _feedbackMessage.value = "Reel published!" },
-                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not publish reel." },
-            )
+            _busy.value = true
+            try {
+                var resolvedVideoUrl = videoUrl
+                var resolvedThumbUrl = thumbnailUrl
+                var savedLocalVideo = false
+
+                if (localVideoUri != null) {
+                    _feedbackMessage.value = "Saving reel video..."
+                    val (fileRes, extractedThumb) = withContext(Dispatchers.IO) {
+                        val copied = repository.mediaHelper.copyVideoToLocalStorage(localVideoUri)
+                        val thumb = copied.getOrNull()?.let {
+                            repository.mediaHelper.extractVideoThumbnailDataUri(Uri.parse(it))
+                        } ?: repository.mediaHelper.extractVideoThumbnailDataUri(localVideoUri)
+                        copied to thumb
+                    }
+                    fileRes.onSuccess { localFileUri ->
+                        resolvedVideoUrl = localFileUri
+                        savedLocalVideo = true
+                        if (resolvedThumbUrl.isNullOrBlank() && extractedThumb != null) {
+                            resolvedThumbUrl = extractedThumb
+                        }
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.localizedMessage ?: "Could not save selected video."
+                        return@launch
+                    }
+                }
+
+                socialRepository.createReel(
+                    author = currentProfile.value,
+                    caption = caption,
+                    videoUrl = resolvedVideoUrl,
+                    thumbnailUrl = resolvedThumbUrl,
+                    audioTitle = audioTitle,
+                    category = category,
+                    styleKey = styleKey,
+                ).fold(
+                    onSuccess = {
+                        _feedbackMessage.value = if (savedLocalVideo) {
+                            "Reel published! (Saved locally — enable Firebase Storage for cross-device video sync.)"
+                        } else {
+                            "Reel published!"
+                        }
+                    },
+                    onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not publish reel." },
+                )
+            } finally {
+                _busy.value = false
+            }
         }
     }
 

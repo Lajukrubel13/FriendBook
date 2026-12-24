@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.media.resolveImageModel
 import com.example.data.model.ConnectionCheckResult
 import com.example.ui.localization.LocalStrings
 import com.example.ui.theme.FriendAmberWarning
@@ -91,7 +92,7 @@ fun UserAvatar(
     Box(modifier = modifier.size(size)) {
         if (!photoUrl.isNullOrBlank()) {
             AsyncImage(
-                model = photoUrl,
+                model = resolveImageModel(photoUrl),
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

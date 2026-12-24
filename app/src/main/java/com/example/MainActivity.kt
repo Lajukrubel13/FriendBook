@@ -714,8 +714,8 @@ private fun AuthenticatedFriendBookApp(
                                         onConversationClick = { conv ->
                                             openConversationId = conv.id
                                         },
-                                        onCreatePost = { content, mood, style, mediaUrl, mediaType, category ->
-                                            vm.createPost(content, mood, style, mediaUrl, mediaType, category)
+                                        onCreatePost = { content, mood, style, mediaUrl, mediaType, category, localMediaUri ->
+                                            vm.createPost(content, mood, style, mediaUrl, mediaType, category, localMediaUri)
                                         },
                                         onDeletePost = vm::deletePost,
                                         onTogglePostLike = vm::togglePostLike,
@@ -943,8 +943,8 @@ private fun AuthenticatedFriendBookApp(
         if (showQuickCreatePostDialog) {
             CreatePostDialog(
                 onDismiss = { showQuickCreatePostDialog = false },
-                onSubmit = { content, mood, style, mediaUrl, mediaType, category ->
-                    vm.createPost(content, mood, style, mediaUrl, mediaType, category)
+                onSubmit = { content, mood, style, mediaUrl, mediaType, category, localMediaUri ->
+                    vm.createPost(content, mood, style, mediaUrl, mediaType, category, localMediaUri)
                 },
             )
         }
@@ -952,8 +952,8 @@ private fun AuthenticatedFriendBookApp(
         if (showQuickCreateReelDialog) {
             CreateReelDialog(
                 onDismiss = { showQuickCreateReelDialog = false },
-                onSubmit = { caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey ->
-                    vm.createReel(caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey)
+                onSubmit = { caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey, localVideoUri ->
+                    vm.createReel(caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey, localVideoUri)
                 },
             )
         }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -102,7 +103,7 @@ fun HomeScreen(
     onFriendClick: (UserProfile) -> Unit,
     onSendFriendRequest: (UserProfile) -> Unit,
     onConversationClick: (Conversation) -> Unit,
-    onCreatePost: (String, String?, String, String?, String, String?) -> Unit,
+    onCreatePost: (String, String?, String, String?, String, String?, Uri?) -> Unit,
     onDeletePost: (String) -> Unit,
     onTogglePostLike: (SocialPost) -> Unit,
     onTogglePostBookmark: (String) -> Unit,

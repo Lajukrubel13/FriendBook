@@ -8,7 +8,7 @@ import com.example.data.model.SocialPost
 import com.example.data.model.StoryNote
 import com.example.data.model.UserProfile
 import com.example.data.model.extractHashtags
-import com.example.data.model.isValidHttpsUrl
+import com.example.data.model.isValidMediaUrl
 import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
 import com.google.firebase.Firebase
@@ -86,12 +86,18 @@ class SocialRepository(
         var path = "posts"
         return try {
             val uid = requireUserId()
-            val cleanContent = content.trim().take(1500)
-            if (cleanContent.isEmpty()) {
-                return Result.failure(IllegalArgumentException("Please write something before posting."))
-            }
-            val cleanMediaUrl = mediaUrl?.trim()?.takeIf { isValidHttpsUrl(it) }?.take(1500)
+            val cleanMediaUrl = mediaUrl?.trim()?.takeIf { isValidMediaUrl(it, 340_000) }
             val resolvedMediaType = if (cleanMediaUrl != null && mediaType in listOf("image", "video")) mediaType else "none"
+            val cleanContent = content.trim().take(1500).ifEmpty {
+                when (resolvedMediaType) {
+                    "video" -> "Shared a video"
+                    "image" -> "Shared a photo"
+                    else -> ""
+                }
+            }
+            if (cleanContent.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Please write something or pick a photo/video before posting."))
+            }
             val hashtags = extractHashtags(cleanContent)
 
             val ref = db.collection("posts").document()
@@ -100,7 +106,7 @@ class SocialRepository(
                 "authorId" to uid,
                 "authorName" to (author?.displayName ?: "FriendBook User").take(120),
                 "authorUsername" to (author?.username.orEmpty()).take(60),
-                "authorAvatarUrl" to author?.avatarUrl?.take(1000),
+                "authorAvatarUrl" to author?.avatarUrl?.takeIf { it.length <= 1000 },
                 "content" to cleanContent,
                 "mood" to mood?.trim()?.takeIf { it.isNotBlank() }?.take(40),
                 "styleKey" to styleKey.take(24),
@@ -191,7 +197,7 @@ class SocialRepository(
                 "authorId" to uid,
                 "authorName" to (author?.displayName ?: "FriendBook User").take(120),
                 "authorUsername" to (author?.username.orEmpty()).take(60),
-                "authorAvatarUrl" to author?.avatarUrl?.take(1000),
+                "authorAvatarUrl" to author?.avatarUrl?.takeIf { it.length <= 1000 },
                 "content" to clean,
                 "createdAt" to FieldValue.serverTimestamp(),
             ).cleanMap()
@@ -267,7 +273,7 @@ class SocialRepository(
             val payload = mapOf(
                 "authorId" to uid,
                 "authorName" to (author?.displayName ?: "FriendBook User").take(120),
-                "authorAvatarUrl" to author?.avatarUrl?.take(1000),
+                "authorAvatarUrl" to author?.avatarUrl?.takeIf { it.length <= 1000 },
                 "text" to clean,
                 "styleKey" to styleKey.take(24),
                 "viewerUids" to listOf(uid),
@@ -341,12 +347,18 @@ class SocialRepository(
         var path = "reels"
         return try {
             val uid = requireUserId()
-            val cleanCaption = caption.trim().take(600)
-            if (cleanCaption.isEmpty()) {
-                return Result.failure(IllegalArgumentException("Please write a caption for your reel."))
+            val cleanVideoUrl = videoUrl?.trim()?.takeIf {
+                it.startsWith("https://", ignoreCase = true) ||
+                    it.startsWith("file://", ignoreCase = true) ||
+                    it.startsWith("content://", ignoreCase = true)
+            }?.take(1500)
+            val cleanThumbUrl = thumbnailUrl?.trim()?.takeIf { isValidMediaUrl(it, 190_000) }
+            val cleanCaption = caption.trim().take(600).ifEmpty {
+                if (cleanVideoUrl != null) "New Reel" else ""
             }
-            val cleanVideoUrl = videoUrl?.trim()?.takeIf { isValidHttpsUrl(it) }?.take(1500)
-            val cleanThumbUrl = thumbnailUrl?.trim()?.takeIf { isValidHttpsUrl(it) }?.take(1500)
+            if (cleanCaption.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Please write a caption or pick a video for your reel."))
+            }
             val cleanAudio = audioTitle?.trim()?.takeIf { it.isNotBlank() }?.take(120)
             val hashtags = extractHashtags(cleanCaption)
             val cleanStyle = if (styleKey in listOf("ocean", "sunset", "emerald", "midnight", "rose")) styleKey else "ocean"
@@ -357,7 +369,7 @@ class SocialRepository(
                 "authorId" to uid,
                 "authorName" to (author?.displayName ?: "FriendBook User").take(120),
                 "authorUsername" to (author?.username.orEmpty()).take(60),
-                "authorAvatarUrl" to author?.avatarUrl?.take(1000),
+                "authorAvatarUrl" to author?.avatarUrl?.takeIf { it.length <= 1000 },
                 "caption" to cleanCaption,
                 "videoUrl" to cleanVideoUrl,
                 "thumbnailUrl" to cleanThumbUrl,
@@ -466,7 +478,7 @@ class SocialRepository(
                 "authorId" to uid,
                 "authorName" to (author?.displayName ?: "FriendBook User").take(120),
                 "authorUsername" to (author?.username.orEmpty()).take(60),
-                "authorAvatarUrl" to author?.avatarUrl?.take(1000),
+                "authorAvatarUrl" to author?.avatarUrl?.takeIf { it.length <= 1000 },
                 "content" to clean,
                 "createdAt" to FieldValue.serverTimestamp(),
             ).cleanMap()
