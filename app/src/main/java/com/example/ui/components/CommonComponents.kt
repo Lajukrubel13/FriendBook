@@ -60,14 +60,14 @@ fun FriendBookLogoMark(
 ) {
     Surface(
         modifier = modifier.size(size),
-        shape = RoundedCornerShape(size * 0.3f),
+        shape = RoundedCornerShape(size * 0.24f),
         shadowElevation = 2.dp,
-        color = FriendBluePrimary,
+        color = androidx.compose.ui.graphics.Color.Transparent,
     ) {
         Image(
             painter = painterResource(id = R.drawable.ic_friendbook_icon),
             contentDescription = "FriendBook Messenger Logo",
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
         )
     }

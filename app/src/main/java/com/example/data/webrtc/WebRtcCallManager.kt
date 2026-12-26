@@ -240,7 +240,7 @@ class WebRtcCallManager(
             } else {
                 pc.addTrack(track, listOf(localStreamId))
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "Could not attach local audio track", e)
             _mediaError.value = e.localizedMessage ?: "Microphone unavailable."
         }
@@ -270,10 +270,10 @@ class WebRtcCallManager(
             _localVideoTrack.value = track
 
             val existingVideoTransceiver = pc.transceivers
-                .firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                .firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO && !it.isStopped }
             if (existingVideoTransceiver != null) {
-                existingVideoTransceiver.sender.setTrack(track, false)
                 try {
+                    existingVideoTransceiver.sender.setTrack(track, false)
                     existingVideoTransceiver.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
                 } catch (e: Throwable) {
                     Log.w(TAG, "Could not update video transceiver direction", e)
@@ -283,7 +283,7 @@ class WebRtcCallManager(
             }
             _mediaError.value = null
             Log.d(TAG, "Local video track attached: id=$localVideoTrackId front=${_isFrontCamera.value}")
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e(TAG, "Could not attach local video track", e)
             _mediaError.value = e.localizedMessage ?: "Unable to start camera capture."
         }
@@ -324,9 +324,20 @@ class WebRtcCallManager(
                 null
             } ?: continue
 
+            val initialized = try {
+                capturer.initialize(textureHelper, appContext, source.capturerObserver)
+                true
+            } catch (e: Throwable) {
+                Log.w(TAG, "capturer.initialize failed for $deviceName", e)
+                false
+            }
+            if (!initialized) {
+                try { capturer.dispose() } catch (_: Throwable) {}
+                continue
+            }
+
             for ((w, h, fps) in profiles) {
                 try {
-                    capturer.initialize(textureHelper, appContext, source.capturerObserver)
                     capturer.startCapture(w, h, fps)
                     _isFrontCamera.value = isFront
                     Log.d(TAG, "Started camera $deviceName ($w x $h @ $fps, front=$isFront)")
@@ -416,14 +427,16 @@ class WebRtcCallManager(
                         val localVideo = _localVideoTrack.value
                         if (isVideoCall && localVideo != null) {
                             activePc.transceivers
-                                .firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                                .firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO && !it.isStopped }
                                 ?.let { tx ->
-                                    if (tx.sender.track() == null) {
-                                        tx.sender.setTrack(localVideo, false)
-                                    }
                                     try {
+                                        if (tx.sender.track() == null) {
+                                            tx.sender.setTrack(localVideo, false)
+                                        }
                                         tx.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
-                                    } catch (_: Throwable) {}
+                                    } catch (e: Throwable) {
+                                        Log.w(TAG, "Could not bind local video transceiver for answer", e)
+                                    }
                                 }
                         }
                         val constraints = MediaConstraints().apply {
@@ -584,26 +597,42 @@ class WebRtcCallManager(
     private fun setRemoteVideoTrackSafely(track: VideoTrack?) {
         if (released.get() || track == null) return
         val local = _localVideoTrack.value
-        if (track === local || track.id() == localVideoTrackId) return
-        try { track.setEnabled(true) } catch (_: Throwable) {}
+        val trackId = try {
+            track.id()
+        } catch (e: Throwable) {
+            Log.w(TAG, "Ignoring disposed remote video track", e)
+            return
+        }
+        if (track === local || trackId == localVideoTrackId) return
+        try {
+            track.setEnabled(true)
+        } catch (e: Throwable) {
+            Log.w(TAG, "Could not enable remote video track", e)
+            return
+        }
         if (_remoteVideoTrack.value !== track) {
             _remoteVideoTrack.value = track
-            Log.d(TAG, "Remote video track active: id=${track.id()}")
+            Log.d(TAG, "Remote video track active: id=$trackId")
         }
     }
 
     private fun syncRemoteVideoTrack() {
         val pc = peerConnection ?: return
         val local = _localVideoTrack.value
-        val candidate = pc.transceivers
-            .asSequence()
-            .filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
-            .mapNotNull { it.receiver?.track() as? VideoTrack }
-            .firstOrNull { it !== local && it.id() != localVideoTrackId }
-            ?: pc.receivers
+        val candidate = try {
+            pc.transceivers
                 .asSequence()
-                .mapNotNull { it.track() as? VideoTrack }
-                .firstOrNull { it !== local && it.id() != localVideoTrackId }
+                .filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO && !it.isStopped }
+                .mapNotNull { it.receiver?.track() as? VideoTrack }
+                .firstOrNull { it !== local && runCatching { it.id() }.getOrNull() != localVideoTrackId }
+                ?: pc.receivers
+                    .asSequence()
+                    .mapNotNull { it.track() as? VideoTrack }
+                    .firstOrNull { it !== local && runCatching { it.id() }.getOrNull() != localVideoTrackId }
+        } catch (e: Throwable) {
+            Log.w(TAG, "syncRemoteVideoTrack failed", e)
+            null
+        }
         if (candidate != null) {
             setRemoteVideoTrackSafely(candidate)
         }
@@ -655,22 +684,40 @@ class WebRtcCallManager(
 
         override fun onAddStream(stream: MediaStream?) {
             if (released.get()) return
-            stream?.videoTracks?.firstOrNull()?.let { setRemoteVideoTrackSafely(it) }
+            runOnRtc {
+                try {
+                    stream?.videoTracks?.firstOrNull()?.let { setRemoteVideoTrackSafely(it) }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "onAddStream video track lookup failed", e)
+                }
+            }
         }
 
         override fun onTrack(transceiver: RtpTransceiver?) {
             if (released.get()) return
-            val track = transceiver?.receiver?.track()
-            if (track is VideoTrack) {
-                setRemoteVideoTrackSafely(track)
+            runOnRtc {
+                try {
+                    val track = transceiver?.receiver?.track()
+                    if (track is VideoTrack) {
+                        setRemoteVideoTrackSafely(track)
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "onTrack video track lookup failed", e)
+                }
             }
         }
 
         override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
             if (released.get()) return
-            val track = receiver?.track()
-            if (track is VideoTrack) {
-                setRemoteVideoTrackSafely(track)
+            runOnRtc {
+                try {
+                    val track = receiver?.track()
+                    if (track is VideoTrack) {
+                        setRemoteVideoTrackSafely(track)
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "onAddTrack video track lookup failed", e)
+                }
             }
         }
 

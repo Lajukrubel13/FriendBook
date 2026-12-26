@@ -208,7 +208,7 @@ fun CallOverlayScreen(
     ) {
         // Primary full-screen video: keyed strictly so remote/local never reuse the same SurfaceViewRenderer
         if (showRemoteMain && remoteTrack != null && eglContext != null) {
-            key("remote_main_${remoteTrack.id()}_$remoteTrack") {
+            key("remote_main_${System.identityHashCode(remoteTrack)}") {
                 WebRtcVideoSurface(
                     track = remoteTrack,
                     eglContext = eglContext,
@@ -251,7 +251,7 @@ fun CallOverlayScreen(
                 }
             }
         } else if (showLocalMain && call.localVideoTrack != null && eglContext != null) {
-            key("local_main_${call.localVideoTrack.id()}_${call.localVideoTrack}") {
+            key("local_main_${System.identityHashCode(call.localVideoTrack)}") {
                 WebRtcVideoSurface(
                     track = call.localVideoTrack,
                     eglContext = eglContext,
@@ -285,9 +285,9 @@ fun CallOverlayScreen(
         if (showPip && eglContext != null && remoteTrack != null && call.localVideoTrack != null) {
             val pipTrack = if (showRemoteInPip) remoteTrack else call.localVideoTrack
             val pipKey = if (showRemoteInPip) {
-                "remote_pip_${remoteTrack.id()}_$remoteTrack"
+                "remote_pip_${System.identityHashCode(remoteTrack)}"
             } else {
-                "local_pip_${call.localVideoTrack.id()}_${call.localVideoTrack}"
+                "local_pip_${System.identityHashCode(call.localVideoTrack)}"
             }
             val pipLabel = if (showRemoteInPip) call.peer.displayName else "You"
             Surface(
@@ -538,6 +538,22 @@ fun CallOverlayScreen(
     }
 }
 
+private class SafeVideoSink(
+    private val delegate: SurfaceViewRenderer,
+) : VideoSink {
+    @Volatile
+    var active: Boolean = true
+
+    override fun onFrame(frame: org.webrtc.VideoFrame?) {
+        if (!active || frame == null) return
+        try {
+            delegate.onFrame(frame)
+        } catch (e: Throwable) {
+            Log.w("WebRtcVideoSurface", "Dropping frame on inactive/released renderer", e)
+        }
+    }
+}
+
 @Composable
 private fun WebRtcVideoSurface(
     track: VideoTrack?,
@@ -559,10 +575,13 @@ private fun WebRtcVideoSurface(
             setZOrderMediaOverlay(isOverlay)
         }
     }
+    val safeSink = remember(renderer) { SafeVideoSink(renderer) }
     var isReleased by remember(renderer) { mutableStateOf(false) }
+    var isInitialized by remember(renderer) { mutableStateOf(false) }
 
     DisposableEffect(renderer, eglContext) {
         isReleased = false
+        safeSink.active = true
         val events = object : RendererCommon.RendererEvents {
             override fun onFirstFrameRendered() {
                 mainHandler.post {
@@ -577,48 +596,56 @@ private fun WebRtcVideoSurface(
         }
         try {
             renderer.init(eglContext, events)
+            isInitialized = true
             // Keep SurfaceView buffer size aligned with the actual layout size to avoid BLASTBufferQueue rejections
             renderer.setEnableHardwareScaler(false)
             renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
             renderer.setMirror(mirror)
         } catch (e: Throwable) {
+            isInitialized = false
             Log.e("WebRtcVideoSurface", "Failed to initialize SurfaceViewRenderer", e)
         }
         onDispose {
+            // Stop delivering frames synchronously before tearing down EGL/SurfaceView
+            safeSink.active = false
             isReleased = true
             val latestTrack = currentTrack
             if (latestTrack != null) {
-                onDetachSink(latestTrack, renderer)
+                onDetachSink(latestTrack, safeSink)
             }
-            try {
-                renderer.clearImage()
-            } catch (_: Throwable) {
-            }
-            try {
-                renderer.release()
-            } catch (e: Throwable) {
-                Log.w("WebRtcVideoSurface", "Failed to release SurfaceViewRenderer", e)
+            if (isInitialized) {
+                try {
+                    renderer.clearImage()
+                } catch (_: Throwable) {
+                }
+                try {
+                    renderer.release()
+                } catch (e: Throwable) {
+                    Log.w("WebRtcVideoSurface", "Failed to release SurfaceViewRenderer", e)
+                }
+                isInitialized = false
             }
         }
     }
 
-    LaunchedEffect(renderer, mirror, isReleased) {
-        if (isReleased) return@LaunchedEffect
+    LaunchedEffect(renderer, mirror, isReleased, isInitialized) {
+        if (isReleased || !isInitialized) return@LaunchedEffect
         try {
             renderer.setMirror(mirror)
         } catch (_: Throwable) {
         }
     }
 
-    DisposableEffect(renderer, track) {
-        if (!isReleased && track != null) {
-            onAttachSink(track, renderer)
+    DisposableEffect(renderer, track, isInitialized) {
+        if (!isReleased && isInitialized && track != null) {
+            safeSink.active = true
+            onAttachSink(track, safeSink)
         }
         onDispose {
             if (track != null) {
-                onDetachSink(track, renderer)
+                onDetachSink(track, safeSink)
             }
-            if (!isReleased) {
+            if (!isReleased && isInitialized) {
                 try {
                     renderer.clearImage()
                 } catch (_: Throwable) {

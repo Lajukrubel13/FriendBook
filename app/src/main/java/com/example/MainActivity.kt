@@ -106,6 +106,7 @@ import com.example.data.local.SessionPreferences
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppPreferences
 import com.example.data.model.AppThemeMode
+import com.example.data.model.StarterMediaCatalog
 import com.example.data.repository.FriendBookRepository
 import com.example.data.repository.SocialRepository
 import com.example.ui.components.FriendBookLogoMark
@@ -399,6 +400,23 @@ private fun AuthenticatedFriendBookApp(
     val bookmarkedReelIds = remember(bookmarks) {
         bookmarks.filter { it.itemType == "reel" }.map { it.itemId }.toSet()
     }
+    val myPosts = remember(posts, userId) {
+        posts.filter { !it.isStarter && !StarterMediaCatalog.isStarterId(it.id) && it.authorId == userId }
+    }
+    val myReels = remember(reels, userId) {
+        reels.filter {
+            it.authorId == userId &&
+                !it.isStarter &&
+                !StarterMediaCatalog.isStarterId(it.id) &&
+                it.sourceLabel.isNullOrBlank()
+        }
+    }
+    val savedPosts = remember(posts, bookmarkedPostIds) {
+        posts.filter { it.id in bookmarkedPostIds }
+    }
+    val savedReels = remember(reels, bookmarkedReelIds) {
+        reels.filter { it.id in bookmarkedReelIds }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -451,6 +469,7 @@ private fun AuthenticatedFriendBookApp(
     var showQuickCreateStoryDialog by remember { mutableStateOf(false) }
     var showQuickCreateReelDialog by remember { mutableStateOf(false) }
     var reelsViewerStartIndex by remember { mutableStateOf<Int?>(null) }
+    var reelsViewerSource by remember { mutableStateOf("home") } // "home", "my_profile", "saved"
 
     val handleNotificationNavigation: (String, String?) -> Unit = { type, refId ->
         showSettingsScreen = false
@@ -555,6 +574,23 @@ private fun AuthenticatedFriendBookApp(
                     onDeleteAccount = {
                         showSettingsScreen = false
                         vm.deleteAccount(onDeleted = triggerSignOut)
+                    },
+                    profile = currentProfile,
+                    email = userEmail,
+                    friendsCount = friends.size,
+                    blockedCount = blockedUsers.size,
+                    myPosts = myPosts,
+                    myReels = myReels,
+                    myStories = stories.filter { it.authorId == userId },
+                    onSaveProfile = vm::saveProfile,
+                    onDeletePost = vm::deletePost,
+                    onDeleteReel = vm::deleteReel,
+                    onDeleteStory = vm::deleteStory,
+                    onOpenFriends = {
+                        showSettingsScreen = false
+                        exploreInitialSection = 4
+                        friendsInitialTab = 0
+                        selectedTab = 2
                     },
                 )
             }
@@ -730,7 +766,10 @@ private fun AuthenticatedFriendBookApp(
                                         onStoryViewed = vm::markStoryViewed,
                                         onDeleteStory = vm::deleteStory,
                                         onCreateReelClick = { showQuickCreateReelDialog = true },
-                                        onOpenReelsViewer = { idx -> reelsViewerStartIndex = idx },
+                                        onOpenReelsViewer = { idx ->
+                                            reelsViewerSource = "home"
+                                            reelsViewerStartIndex = idx
+                                        },
                                         onExploreClick = {
                                             exploreInitialSection = 0
                                             selectedTab = 2
@@ -808,7 +847,10 @@ private fun AuthenticatedFriendBookApp(
                                         onAddPostComment = vm::addComment,
                                         onDeletePostComment = vm::deleteComment,
                                         onCreateReelClick = { showQuickCreateReelDialog = true },
-                                        onOpenReelsViewer = { idx -> reelsViewerStartIndex = idx },
+                                        onOpenReelsViewer = { idx ->
+                                            reelsViewerSource = "home"
+                                            reelsViewerStartIndex = idx
+                                        },
                                         isLoadingMoreReels = isLoadingMoreReels,
                                         onLoadMoreReels = vm::loadMoreReels,
                                     )
@@ -830,11 +872,11 @@ private fun AuthenticatedFriendBookApp(
                                         profile = currentProfile,
                                         email = userEmail,
                                         friendsCount = friends.size,
-                                        myPosts = posts.filter { it.authorId == userId },
-                                        myReels = reels.filter { it.authorId == userId },
+                                        myPosts = myPosts,
+                                        myReels = myReels,
                                         myStories = stories.filter { it.authorId == userId },
-                                        savedPosts = posts.filter { it.id in bookmarkedPostIds },
-                                        savedReels = reels.filter { it.id in bookmarkedReelIds },
+                                        savedPosts = savedPosts,
+                                        savedReels = savedReels,
                                         onUploadPhoto = vm::onPickProfilePhoto,
                                         onSaveProfile = vm::saveProfile,
                                         onCreateStory = vm::createStory,
@@ -842,9 +884,20 @@ private fun AuthenticatedFriendBookApp(
                                         onDeletePost = vm::deletePost,
                                         onCreateReelClick = { showQuickCreateReelDialog = true },
                                         onOpenReel = { reel ->
-                                            val idx = reels.indexOfFirst { it.id == reel.id }
-                                            if (idx >= 0) reelsViewerStartIndex = idx
+                                            val idx = myReels.indexOfFirst { it.id == reel.id }
+                                            if (idx >= 0) {
+                                                reelsViewerSource = "my_profile"
+                                                reelsViewerStartIndex = idx
+                                            }
                                         },
+                                        onOpenSavedReel = { reel ->
+                                            val idx = savedReels.indexOfFirst { it.id == reel.id }
+                                            if (idx >= 0) {
+                                                reelsViewerSource = "saved"
+                                                reelsViewerStartIndex = idx
+                                            }
+                                        },
+                                        onDeleteReel = vm::deleteReel,
                                         onOpenSettings = { showSettingsScreen = true },
                                         onLogout = triggerSignOut,
                                     )
@@ -952,8 +1005,8 @@ private fun AuthenticatedFriendBookApp(
         if (showQuickCreateReelDialog) {
             CreateReelDialog(
                 onDismiss = { showQuickCreateReelDialog = false },
-                onSubmit = { caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey, localVideoUri ->
-                    vm.createReel(caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey, localVideoUri)
+                onSubmit = { caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey, localVideoUri, onResult ->
+                    vm.createReel(caption, videoUrl, thumbnailUrl, audioTitle, category, styleKey, localVideoUri, onResult)
                 },
             )
         }
@@ -968,10 +1021,15 @@ private fun AuthenticatedFriendBookApp(
         }
 
         reelsViewerStartIndex?.let { startIndex ->
-            if (reels.isNotEmpty()) {
+            val viewerReels = when (reelsViewerSource) {
+                "my_profile" -> myReels
+                "saved" -> savedReels
+                else -> reels
+            }
+            if (viewerReels.isNotEmpty()) {
                 ReelsViewerDialog(
-                    reels = reels,
-                    initialIndex = startIndex.coerceIn(0, reels.lastIndex),
+                    reels = viewerReels,
+                    initialIndex = startIndex.coerceIn(0, viewerReels.lastIndex),
                     myUserId = userId,
                     bookmarkedReelIds = bookmarkedReelIds,
                     activeReelComments = activeReelComments,
@@ -992,8 +1050,8 @@ private fun AuthenticatedFriendBookApp(
                     onDeleteReel = vm::deleteReel,
                     onReelViewed = vm::incrementReelView,
                     onCreateReelClick = { showQuickCreateReelDialog = true },
-                    isLoadingMoreReels = isLoadingMoreReels,
-                    onLoadMoreReels = vm::loadMoreReels,
+                    isLoadingMoreReels = if (reelsViewerSource == "home") isLoadingMoreReels else false,
+                    onLoadMoreReels = if (reelsViewerSource == "home") vm::loadMoreReels else ({}),
                 )
             } else {
                 reelsViewerStartIndex = null

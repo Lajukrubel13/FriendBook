@@ -278,11 +278,32 @@ class MediaHelper(private val context: Context) {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
-            val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: retriever.frameAtTime
-                ?: return null
-            val encoded = compressBitmapToDataUri(frame, initialMaxDim = 540, maxDataUriChars = 110_000)
-            frame.recycle()
+            val timestamps = listOf(0L, 500_000L, 1_000_000L)
+            var frame: Bitmap? = null
+            for (ts in timestamps) {
+                frame = try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            ts,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            540,
+                            540,
+                        )
+                    } else {
+                        retriever.getFrameAtTime(ts, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (frame != null) break
+            }
+            val finalFrame = frame ?: try {
+                retriever.frameAtTime
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            val encoded = compressBitmapToDataUri(finalFrame, initialMaxDim = 540, maxDataUriChars = 110_000)
+            finalFrame.recycle()
             encoded
         } catch (_: Exception) {
             null

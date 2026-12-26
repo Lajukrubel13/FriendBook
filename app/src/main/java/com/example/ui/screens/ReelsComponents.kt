@@ -455,6 +455,7 @@ fun ReelGridCard(
     reel: ReelItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onDeleteClick: (() -> Unit)? = null,
 ) {
     Box(
         modifier = modifier
@@ -507,22 +508,47 @@ fun ReelGridCard(
                 )
         )
 
-        // Play indicator top-right
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp)
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.45f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(16.dp),
-            )
+        // Top-right action: delete button on user's own profile grid, else play indicator
+        if (onDeleteClick != null) {
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(48.dp)
+                    .testTag("delete_profile_reel_${reel.id}"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.6f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = "Delete reel",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
 
         // Category pill top-left
@@ -1187,6 +1213,7 @@ fun CreateReelDialog(
         category: String,
         styleKey: String,
         localVideoUri: Uri?,
+        onResult: (Result<Unit>) -> Unit,
     ) -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -1197,6 +1224,8 @@ fun CreateReelDialog(
     var selectedCategory by remember { mutableStateOf(SOCIAL_CATEGORIES.first()) }
     var selectedStyle by remember { mutableStateOf("ocean") }
     var pickedLocalVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var isUploading by remember { mutableStateOf(false) }
+    var uploadError by remember { mutableStateOf<String?>(null) }
 
     val fallbackVideoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -1204,6 +1233,7 @@ fun CreateReelDialog(
         if (uri != null) {
             pickedLocalVideoUri = uri
             videoUrl = ""
+            uploadError = null
         }
     }
 
@@ -1213,14 +1243,15 @@ fun CreateReelDialog(
         if (uri != null) {
             pickedLocalVideoUri = uri
             videoUrl = ""
+            uploadError = null
         }
     }
 
     val urlIsValid = pickedLocalVideoUri != null || videoUrl.isBlank() || isValidHttpsUrl(videoUrl)
-    val canPublish = (caption.isNotBlank() || pickedLocalVideoUri != null || isValidHttpsUrl(videoUrl)) && urlIsValid
+    val canPublish = !isUploading && (caption.isNotBlank() || pickedLocalVideoUri != null || isValidHttpsUrl(videoUrl)) && urlIsValid
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isUploading) onDismiss() },
         title = { Text(strings.createReel, fontWeight = FontWeight.Bold) },
         text = {
             Column(
@@ -1274,6 +1305,7 @@ fun CreateReelDialog(
                             fallbackVideoPicker.launch("video/*")
                         }
                     },
+                    enabled = !isUploading,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().testTag("pick_reel_video_button"),
                 ) {
@@ -1282,26 +1314,35 @@ fun CreateReelDialog(
                     Text(if (pickedLocalVideoUri != null) "Change Video from Gallery" else "Choose Video from Gallery")
                 }
 
-                Text(
-                    text = "Quick Video Clips",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(StarterMediaCatalog.quickVideoPresets) { preset ->
-                        FilterChip(
-                            selected = videoUrl == preset.videoUrl,
-                            onClick = {
-                                videoUrl = preset.videoUrl
-                                thumbnailUrl = preset.thumbnailUrl
-                                audioTitle = preset.audioTitle
-                                selectedCategory = preset.category
-                                selectedStyle = preset.styleKey
-                                if (caption.isBlank()) caption = preset.sampleCaption
-                                pickedLocalVideoUri = null
-                            },
-                            label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
+                if (isUploading) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            text = "Uploading reel to your profile…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                     }
+                }
+
+                uploadError?.let { errText ->
+                    Text(
+                        text = errText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FriendRoseDanger,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 OutlinedTextField(
@@ -1377,12 +1418,14 @@ fun CreateReelDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(strings.cancel) }
+            TextButton(onClick = onDismiss, enabled = !isUploading) { Text(strings.cancel) }
         },
         confirmButton = {
             Button(
                 onClick = {
                     val localUri = pickedLocalVideoUri
+                    isUploading = true
+                    uploadError = null
                     onSubmit(
                         caption,
                         if (localUri == null) videoUrl.trim().takeIf { isValidHttpsUrl(it) } else null,
@@ -1391,13 +1434,20 @@ fun CreateReelDialog(
                         selectedCategory,
                         selectedStyle,
                         localUri,
-                    )
-                    onDismiss()
+                    ) { result ->
+                        isUploading = false
+                        result.fold(
+                            onSuccess = { onDismiss() },
+                            onFailure = { err ->
+                                uploadError = err.localizedMessage ?: "Could not publish reel. Please try again."
+                            },
+                        )
+                    }
                 },
                 enabled = canPublish,
                 modifier = Modifier.testTag("publish_reel_button"),
             ) {
-                Text(strings.postNow)
+                Text(if (isUploading) "Uploading…" else strings.postNow)
             }
         },
     )

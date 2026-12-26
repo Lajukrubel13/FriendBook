@@ -219,7 +219,11 @@ class FriendBookViewModel(
                 commentCount = commentList.size.toLong(),
             )
         }
-        liveReels + catalogWithState
+        val visibleLiveReels = liveReels.filter { r ->
+            r.authorId == currentUserId ||
+                r.videoUrl?.startsWith("file://", ignoreCase = true) != true
+        }
+        visibleLiveReels + catalogWithState
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), baseStarterReels)
 
     val bookmarks: StateFlow<List<SavedBookmark>> = socialRepository.observeBookmarks(currentUserId)
@@ -1030,11 +1034,16 @@ class FriendBookViewModel(
 
     fun acceptActiveCall() {
         val current = _activeCall.value ?: return
+        if (current.isAccepted) return
         ringtoneManager.stop()
         val updated = current.copy(isAccepted = true)
         _activeCall.value = updated
         viewModelScope.launch {
             repository.updateCallState(current.record.id, "accepted", durationSeconds = 0L)
+                .onFailure { err ->
+                    Log.e("FriendBookVM", "Failed to mark call ${current.record.id} accepted", err)
+                    _feedbackMessage.value = err.localizedMessage ?: "Could not accept call signaling."
+                }
         }
         startCallTimer(current.record.id)
         // CallOverlayScreen's LaunchedEffect triggers onCallPermissionsReady with verified live
@@ -1321,6 +1330,7 @@ class FriendBookViewModel(
         category: String,
         styleKey: String,
         localVideoUri: Uri? = null,
+        onResult: (Result<Unit>) -> Unit = {},
     ) {
         viewModelScope.launch {
             _busy.value = true
@@ -1338,19 +1348,20 @@ class FriendBookViewModel(
                         } ?: repository.mediaHelper.extractVideoThumbnailDataUri(localVideoUri)
                         copied to thumb
                     }
-                    fileRes.onSuccess { localFileUri ->
-                        resolvedVideoUrl = localFileUri
-                        savedLocalVideo = true
-                        if (resolvedThumbUrl.isNullOrBlank() && extractedThumb != null) {
-                            resolvedThumbUrl = extractedThumb
-                        }
-                    }.onFailure { err ->
-                        _feedbackMessage.value = err.localizedMessage ?: "Could not save selected video."
+                    val copyError = fileRes.exceptionOrNull()
+                    if (copyError != null) {
+                        _feedbackMessage.value = copyError.localizedMessage ?: "Could not save selected video."
+                        onResult(Result.failure(copyError))
                         return@launch
+                    }
+                    resolvedVideoUrl = fileRes.getOrNull()
+                    savedLocalVideo = resolvedVideoUrl != null
+                    if (resolvedThumbUrl.isNullOrBlank() && extractedThumb != null) {
+                        resolvedThumbUrl = extractedThumb
                     }
                 }
 
-                socialRepository.createReel(
+                val result = socialRepository.createReel(
                     author = currentProfile.value,
                     caption = caption,
                     videoUrl = resolvedVideoUrl,
@@ -1358,16 +1369,23 @@ class FriendBookViewModel(
                     audioTitle = audioTitle,
                     category = category,
                     styleKey = styleKey,
-                ).fold(
+                )
+                result.fold(
                     onSuccess = {
                         _feedbackMessage.value = if (savedLocalVideo) {
-                            "Reel published! (Saved locally — enable Firebase Storage for cross-device video sync.)"
+                            "Reel published! Visible on your profile (local video on this device)."
                         } else {
-                            "Reel published!"
+                            "Reel published! Visible on your profile."
                         }
                     },
                     onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not publish reel." },
                 )
+                onResult(result)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _feedbackMessage.value = e.localizedMessage ?: "Could not publish reel."
+                onResult(Result.failure(e))
             } finally {
                 _busy.value = false
             }
@@ -1377,9 +1395,10 @@ class FriendBookViewModel(
     fun deleteReel(reelId: String) {
         if (StarterMediaCatalog.isStarterId(reelId)) return
         viewModelScope.launch {
-            socialRepository.deleteReel(reelId).onFailure {
-                _feedbackMessage.value = it.localizedMessage ?: "Could not delete reel."
-            }
+            socialRepository.deleteReel(reelId).fold(
+                onSuccess = { _feedbackMessage.value = "Reel deleted." },
+                onFailure = { _feedbackMessage.value = it.localizedMessage ?: "Could not delete reel." },
+            )
         }
     }
 

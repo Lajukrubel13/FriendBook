@@ -116,6 +116,8 @@ fun ProfileScreen(
     onDeletePost: (String) -> Unit,
     onCreateReelClick: () -> Unit,
     onOpenReel: (ReelItem) -> Unit,
+    onOpenSavedReel: (ReelItem) -> Unit = onOpenReel,
+    onDeleteReel: (String) -> Unit = {},
     onLogout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -133,6 +135,7 @@ fun ProfileScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var selectedPost by remember { mutableStateOf<SocialPost?>(null) }
     var selectedStory by remember { mutableStateOf<StoryNote?>(null) }
+    var reelPendingDelete by remember { mutableStateOf<ReelItem?>(null) }
     var showCreateStory by remember { mutableStateOf(false) }
 
     val fallbackPhotoPicker = rememberLauncherForActivityResult(
@@ -578,12 +581,21 @@ fun ProfileScreen(
                                         ReelGridCard(
                                             reel = reel,
                                             onClick = { onOpenReel(reel) },
+                                            onDeleteClick = { reelPendingDelete = reel },
                                             modifier = Modifier.weight(1f).height(210.dp),
                                         )
                                     }
                                 }
                                 if (row.size == 1) Spacer(Modifier.weight(1f))
                             }
+                        }
+                        if (myReels.isEmpty()) {
+                            Text(
+                                text = strings.noReelsTitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                            )
                         }
                     }
                 }
@@ -693,7 +705,7 @@ fun ProfileScreen(
                             HorizontalReelsShelf(
                                 reels = savedReels,
                                 onCreateReelClick = onCreateReelClick,
-                                onReelClick = { idx -> onOpenReel(savedReels[idx]) },
+                                onReelClick = { idx -> onOpenSavedReel(savedReels[idx]) },
                             )
                             Spacer(Modifier.height(10.dp))
                         }
@@ -751,66 +763,82 @@ fun ProfileScreen(
                 }
             }
 
-            // 4: EDIT PROFILE & PRIVACY
+            // 4: EDIT PROFILE & PRIVACY (TikTok-style grouped cards)
             4 -> {
                 item {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedTextField(
-                            value = fullName,
-                            onValueChange = { fullName = it },
-                            label = { Text(strings.fullName) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = username,
-                            onValueChange = { username = it.lowercase().filter { c -> c.isLetterOrDigit() || c == '_' || c == '.' } },
-                            label = { Text(strings.username) },
-                            prefix = { Text("@") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = bio,
-                            onValueChange = { bio = it },
-                            label = { Text(strings.bio) },
-                            minLines = 2,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        HorizontalDivider()
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.PrivacyTip, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(8.dp))
-                            Text(strings.privacySettings, style = MaterialTheme.typography.titleSmall)
-                        }
-                        ToggleRow(strings.showOnlineToggle, showOnline) { showOnline = it }
-                        ToggleRow(strings.showLastSeenToggle, showLastSeen) { showLastSeen = it }
-                        ToggleRow(strings.allowRequestsToggle, allowRequests) { allowRequests = it }
-
-                        Button(
-                            onClick = { onSaveProfile(fullName, username, bio, showOnline, showLastSeen, allowRequests) },
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("save_profile_button"),
-                        ) {
-                            Text(strings.save)
+                        TikTokSettingsSectionLabel("Profile details")
+                        TikTokSettingsGroup {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = fullName,
+                                    onValueChange = { fullName = it },
+                                    label = { Text(strings.fullName) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = username,
+                                    onValueChange = { username = it.lowercase().filter { c -> c.isLetterOrDigit() || c == '_' || c == '.' } },
+                                    label = { Text(strings.username) },
+                                    prefix = { Text("@") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = bio,
+                                    onValueChange = { bio = it },
+                                    label = { Text(strings.bio) },
+                                    minLines = 2,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    onClick = { onSaveProfile(fullName, username, bio, showOnline, showLastSeen, allowRequests) },
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_profile_button"),
+                                ) {
+                                    Text(strings.save)
+                                }
+                            }
                         }
 
-                        OutlinedButton(
-                            onClick = onLogout,
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.fillMaxWidth().height(50.dp).testTag("profile_logout_button"),
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(strings.logout)
+                        TikTokSettingsSectionLabel(strings.privacySettings)
+                        TikTokSettingsGroup {
+                            TikTokSettingsToggleRow(strings.showOnlineToggle, showOnline) { showOnline = it }
+                            SettingsRowDivider()
+                            TikTokSettingsToggleRow(strings.showLastSeenToggle, showLastSeen) { showLastSeen = it }
+                            SettingsRowDivider()
+                            TikTokSettingsToggleRow(strings.allowRequestsToggle, allowRequests) { allowRequests = it }
+                        }
+
+                        TikTokSettingsSectionLabel("More")
+                        TikTokSettingsGroup {
+                            TikTokSettingsRow(
+                                icon = Icons.Rounded.Settings,
+                                label = "Settings and privacy",
+                                testTag = "profile_edit_open_settings",
+                                onClick = onOpenSettings,
+                            )
+                            SettingsRowDivider()
+                            TikTokSettingsRow(
+                                icon = Icons.AutoMirrored.Rounded.Logout,
+                                label = strings.logout,
+                                tintColor = FriendRoseDanger,
+                                showChevron = false,
+                                testTag = "profile_logout_button",
+                                onClick = onLogout,
+                            )
                         }
                     }
                 }
@@ -854,6 +882,27 @@ fun ProfileScreen(
         )
     }
 
+    reelPendingDelete?.let { reel ->
+        AlertDialog(
+            onDismissRequest = { reelPendingDelete = null },
+            title = { Text(strings.delete) },
+            text = { Text(reel.caption.ifBlank { "Delete this reel?" }) },
+            dismissButton = {
+                TextButton(onClick = { reelPendingDelete = null }) { Text(strings.cancel) }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteReel(reel.id)
+                        reelPendingDelete = null
+                    },
+                ) {
+                    Text(strings.delete, color = FriendRoseDanger)
+                }
+            },
+        )
+    }
+
     if (showCreateStory) {
         CreateStoryDialog(
             onDismiss = { showCreateStory = false },
@@ -874,246 +923,6 @@ private fun ProfileStatColumn(value: String, label: String) {
             text = label,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-fun SettingsScreen(
-    preferences: AppPreferences,
-    checkingConnection: Boolean,
-    connectionCheck: ConnectionCheckResult?,
-    onBack: () -> Unit,
-    onSetTheme: (AppThemeMode) -> Unit,
-    onSetLanguage: (AppLanguage) -> Unit,
-    onUpdateNotifications: (Boolean?, Boolean?, Boolean?, Boolean?) -> Unit,
-    onTestConnection: () -> Unit,
-    onOpenBlockedUsers: () -> Unit,
-    onLogout: () -> Unit,
-    onDeleteAccount: () -> Unit,
-) {
-    BackHandler { onBack() }
-    val strings = LocalStrings.current
-    var showDeleteDialog by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
-        Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 4.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
-                }
-                Text(strings.settings, style = MaterialTheme.typography.titleLarge)
-            }
-        }
-
-        LazyColumn(
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            item {
-                SettingsCard(icon = Icons.Rounded.Language, title = strings.languageSettings) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AppLanguage.entries.forEach { lang ->
-                            FilterChip(
-                                selected = preferences.language == lang,
-                                onClick = { onSetLanguage(lang) },
-                                label = { Text(lang.displayLabel) },
-                                modifier = Modifier.testTag("lang_chip_${lang.code}"),
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                SettingsCard(icon = Icons.Rounded.Palette, title = strings.themeSettings) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = preferences.themeMode == AppThemeMode.SYSTEM,
-                            onClick = { onSetTheme(AppThemeMode.SYSTEM) },
-                            label = { Text(strings.themeSystem) },
-                            modifier = Modifier.testTag("theme_system_chip"),
-                        )
-                        FilterChip(
-                            selected = preferences.themeMode == AppThemeMode.LIGHT,
-                            onClick = { onSetTheme(AppThemeMode.LIGHT) },
-                            label = { Text(strings.themeLight) },
-                            modifier = Modifier.testTag("theme_light_chip"),
-                        )
-                        FilterChip(
-                            selected = preferences.themeMode == AppThemeMode.DARK,
-                            onClick = { onSetTheme(AppThemeMode.DARK) },
-                            label = { Text(strings.themeDark) },
-                            modifier = Modifier.testTag("theme_dark_chip"),
-                        )
-                    }
-                }
-            }
-
-            item {
-                SettingsCard(icon = Icons.Rounded.Notifications, title = strings.notificationSettings) {
-                    ToggleRow(strings.msgAlerts, preferences.pushMessagesEnabled) {
-                        onUpdateNotifications(it, null, null, null)
-                    }
-                    ToggleRow(strings.friendAlerts, preferences.pushFriendsEnabled) {
-                        onUpdateNotifications(null, it, null, null)
-                    }
-                    ToggleRow(strings.callAlerts, preferences.pushCallsEnabled) {
-                        onUpdateNotifications(null, null, it, null)
-                    }
-                    ToggleRow(strings.groupAlerts, preferences.pushGroupsEnabled) {
-                        onUpdateNotifications(null, null, null, it)
-                    }
-                }
-            }
-
-            item {
-                Surface(
-                    onClick = onOpenBlockedUsers,
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.PrivacyTip, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
-                        Text(strings.blockedUsersTitle, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    }
-                }
-            }
-
-            item {
-                SettingsCard(icon = Icons.Rounded.Info, title = strings.backendStatusTitle) {
-                    StatusLine("Firebase Firestore", true)
-                    StatusLine("Google Sign-In", true)
-                    StatusLine("Custom TURN Relay", AppBackendConfig.isTurnConfigured)
-                    Spacer(Modifier.height(6.dp))
-                    BackendSetupBanner(
-                        isConfigured = false,
-                        checking = checkingConnection,
-                        checkResult = connectionCheck,
-                        onTestConnection = onTestConnection,
-                    )
-                }
-            }
-
-            item {
-                SettingsCard(icon = Icons.Rounded.HelpOutline, title = strings.helpSupport) {
-                    Text(strings.helpSupportBody, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    Text(strings.aboutTitle, style = MaterialTheme.typography.titleSmall)
-                    Text(strings.aboutBody, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = onLogout,
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(strings.logout)
-                    }
-                    Button(
-                        onClick = { showDeleteDialog = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = FriendRoseDanger),
-                        shape = RoundedCornerShape(50),
-                        modifier = Modifier.fillMaxWidth().height(50.dp),
-                    ) {
-                        Icon(Icons.Rounded.DeleteForever, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(strings.deleteAccount)
-                    }
-                }
-            }
-        }
-    }
-
-    if (showDeleteDialog) {
-        AlertDialog(
-            onDismissRequest = { showDeleteDialog = false },
-            title = { Text(strings.deleteAccount) },
-            text = { Text(strings.deleteAccountWarning) },
-            dismissButton = {
-                TextButton(onClick = { showDeleteDialog = false }) { Text(strings.cancel) }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteDialog = false
-                        onDeleteAccount()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = FriendRoseDanger),
-                ) {
-                    Text(strings.confirmDelete)
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun SettingsCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    content: @Composable () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(10.dp))
-                Text(title, style = MaterialTheme.typography.titleMedium)
-            }
-            content()
-        }
-    }
-}
-
-@Composable
-private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) }.padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-@Composable
-private fun StatusLine(label: String, configured: Boolean) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
-        Text(
-            text = if (configured) "Configured" else "Needs Setup",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = if (configured) FriendEmeraldOnline else MaterialTheme.colorScheme.error,
         )
     }
 }
