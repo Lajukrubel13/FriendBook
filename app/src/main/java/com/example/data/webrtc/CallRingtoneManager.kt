@@ -284,7 +284,6 @@ class CallRingtoneManager(context: Context) {
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setContentIntent(pendingIntent)
-                .setFullScreenIntent(pendingIntent, true)
                 .build()
             notificationManager?.notify(CALL_NOTIFICATION_ID, notification)
         } catch (_: SecurityException) {

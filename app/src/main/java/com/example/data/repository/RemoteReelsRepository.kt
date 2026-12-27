@@ -191,6 +191,7 @@ class RemoteReelsRepository {
     }
 
     private fun isStreamReachable(urlStr: String): Boolean {
+        if (!urlStr.startsWith("https://", ignoreCase = true)) return false
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -201,7 +202,8 @@ class RemoteReelsRepository {
                 setRequestProperty("User-Agent", USER_AGENT)
             }
             val code = conn.responseCode
-            code in 200..299 || code == HttpURLConnection.HTTP_PARTIAL
+            val stillHttps = conn.url.protocol.equals("https", ignoreCase = true)
+            stillHttps && (code in 200..299 || code == HttpURLConnection.HTTP_PARTIAL)
         } catch (_: Exception) {
             false
         } finally {
@@ -229,6 +231,7 @@ class RemoteReelsRepository {
     }
 
     private fun httpGetString(urlStr: String): String? {
+        if (!urlStr.startsWith("https://", ignoreCase = true)) return null
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -239,6 +242,7 @@ class RemoteReelsRepository {
                 setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", "application/json")
             }
+            if (!conn.url.protocol.equals("https", ignoreCase = true)) return null
             if (conn.responseCode in 200..299) {
                 conn.inputStream.bufferedReader().use { it.readText() }
             } else {

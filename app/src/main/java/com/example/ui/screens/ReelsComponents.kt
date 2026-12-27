@@ -931,7 +931,8 @@ fun ReelsViewerDialog(
                             onClick = {
                                 val shareText = buildString {
                                     append("${reel.authorName}: ${reel.caption}")
-                                    if (!reel.videoUrl.isNullOrBlank()) append("\n${reel.videoUrl}")
+                                    val shareableUrl = reel.videoUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                                    if (shareableUrl != null) append("\n$shareableUrl")
                                 }
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"

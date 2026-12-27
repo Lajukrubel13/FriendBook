@@ -912,7 +912,8 @@ fun SocialPostCard(
                     onClick = {
                         val shareText = buildString {
                             append("${post.authorName}: ${post.content}")
-                            if (!post.mediaUrl.isNullOrBlank()) append("\n${post.mediaUrl}")
+                            val shareableUrl = post.mediaUrl?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                            if (shareableUrl != null) append("\n$shareableUrl")
                         }
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"

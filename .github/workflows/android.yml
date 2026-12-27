@@ -4,6 +4,12 @@ on:
   push:
     branches: [ "main" ]
   workflow_dispatch:
+    inputs:
+      build_debug:
+        description: "Build a debug APK only when release signing secrets are not set"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -23,7 +29,89 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
-      - name: Create debug.keystore if missing
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Check release signing secrets
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "has_release_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_release_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Fail if release secrets are missing (unless manual debug build requested)
+        if: steps.signing.outputs.has_release_key != 'true' && inputs.build_debug != true
+        run: |
+          echo "::error::Release signing secrets are missing! Debug-signed APKs trigger Google Play Protect warnings and break app updates."
+          echo "Please add these 3 repository secrets in GitHub (Settings -> Secrets and variables -> Actions):"
+          echo "  1. KEYSTORE_BASE64  (base64 of your upload keystore .jks with alias 'upload')"
+          echo "  2. STORE_PASSWORD   (keystore password)"
+          echo "  3. KEY_PASSWORD     (key password)"
+          exit 1
+
+      - name: Decode release keystore
+        if: steps.signing.outputs.has_release_key == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "${{ runner.temp }}/my-upload-key.jks"
+          chmod 600 "${{ runner.temp }}/my-upload-key.jks"
+
+      - name: Build Signed Release APK
+        if: steps.signing.outputs.has_release_key == 'true'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Prepare Release APK
+        id: apk_release
+        if: steps.signing.outputs.has_release_key == 'true'
+        run: |
+          APK_SRC=$(ls app/build/outputs/apk/release/*.apk | grep -v unsigned | head -n 1)
+          if [ -z "$APK_SRC" ]; then
+            echo "::error::Signed release APK was not generated."
+            exit 1
+          fi
+          RELEASE_TAG="v1.0.${{ github.run_number }}"
+          APK_DEST="app/build/outputs/apk/release/FriendBook-${RELEASE_TAG}.apk"
+          cp "$APK_SRC" "$APK_DEST"
+          echo "path=$APK_DEST" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up temporary release keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/my-upload-key.jks"
+
+      - name: Upload Signed Release APK Artifact
+        if: steps.signing.outputs.has_release_key == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: FriendBook-Release-APK
+          path: ${{ steps.apk_release.outputs.path }}
+          if-no-files-found: error
+
+      - name: Create GitHub Release (Signed Release APK)
+        if: steps.signing.outputs.has_release_key == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.apk_release.outputs.tag }}
+          name: FriendBook ${{ steps.apk_release.outputs.tag }}
+          files: ${{ steps.apk_release.outputs.path }}
+          prerelease: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Debug APK (manual workflow_dispatch only)
+        if: steps.signing.outputs.has_release_key != 'true' && inputs.build_debug == true
         run: |
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v -keystore debug.keystore \
@@ -31,38 +119,12 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          ./gradlew assembleDebug --stacktrace
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --stacktrace
-
-      - name: Rename APK with run number
-        id: apk_name
-        run: |
-          APK_SRC=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
-          RELEASE_TAG="v1.0.${{ github.run_number }}"
-          APK_DEST="app/build/outputs/apk/debug/FriendBook-${RELEASE_TAG}.apk"
-          cp "$APK_SRC" "$APK_DEST"
-          echo "path=$APK_DEST" >> "$GITHUB_OUTPUT"
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Upload APK Artifact
+      - name: Upload Debug APK Artifact (manual only)
+        if: steps.signing.outputs.has_release_key != 'true' && inputs.build_debug == true
         uses: actions/upload-artifact@v4
         with:
-          name: FriendBook-APK
-          path: ${{ steps.apk_name.outputs.path }}
+          name: FriendBook-Debug-APK-TestingOnly
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-
-      - name: Create GitHub Release (on main push)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.apk_name.outputs.tag }}
-          name: FriendBook ${{ steps.apk_name.outputs.tag }}
-          files: ${{ steps.apk_name.outputs.path }}
-          prerelease: true
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
