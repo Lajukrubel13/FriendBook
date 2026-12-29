@@ -63,12 +63,13 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "${{ runner.temp }}/my-upload-key.jks"
           chmod 600 "${{ runner.temp }}/my-upload-key.jks"
 
-      - name: Build Signed Release APK
-        if: steps.signing.outputs.has_release_key == 'true'
-        env:
-          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - - name: Build Signed Release APK
+    if: steps.signing.outputs.has_release_key == 'true'
+    env:
+      KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
+      STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: ./gradlew assembleRelease --stacktrace
 
       - name: Prepare Release APK
