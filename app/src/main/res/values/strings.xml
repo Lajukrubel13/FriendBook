@@ -5,4 +5,7 @@
     <string name="notification_channel_messages_desc">New direct and group message alerts</string>
     <string name="notification_channel_social">Friends &amp; Calls</string>
     <string name="notification_channel_social_desc">Friend requests, acceptances, and incoming calls</string>
+    <string name="realtime_service_channel_name">Background Alerts</string>
+    <string name="realtime_service_title">FriendBook is active</string>
+    <string name="realtime_service_text">Listening for incoming calls and messages</string>
 </resources>

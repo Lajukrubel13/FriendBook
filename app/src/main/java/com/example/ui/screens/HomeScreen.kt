@@ -688,6 +688,7 @@ fun SuggestedPeopleCarousel(
     users: List<UserProfile>,
     onAddFriend: (UserProfile) -> Unit,
     onSeeAll: () -> Unit,
+    onUserClick: (UserProfile) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -714,6 +715,7 @@ fun SuggestedPeopleCarousel(
         ) {
             items(users, key = { it.effectiveId }) { user ->
                 Surface(
+                    onClick = { onUserClick(user) },
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 1.dp,

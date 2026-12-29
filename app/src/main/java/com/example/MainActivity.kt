@@ -98,6 +98,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -126,7 +129,10 @@ import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ReelsViewerDialog
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.UserProfileScreen
 import com.example.ui.screens.attemptAutoSignIn
+import com.example.service.FriendBookRealtimeService
+import com.example.service.RealtimeNotificationCoordinator
 import com.example.ui.theme.FriendBookBrandGradientColors
 import com.example.ui.theme.FriendBookTheme
 import com.example.ui.theme.friendBookBrandBrush
@@ -156,9 +162,14 @@ class MainActivity : ComponentActivity() {
     private val _pendingNotifNav = MutableStateFlow<Pair<String, String?>?>(null)
     private val pendingNotifNav: StateFlow<Pair<String, String?>?> = _pendingNotifNav.asStateFlow()
 
+    private val _pendingCallAction = MutableStateFlow<Pair<String, String>?>(null)
+    private val pendingCallAction: StateFlow<Pair<String, String>?> = _pendingCallAction.asStateFlow()
+
     companion object {
         const val EXTRA_NOTIF_TYPE = "extra_notif_type"
         const val EXTRA_NOTIF_REF_ID = "extra_notif_ref_id"
+        const val EXTRA_CALL_ID = "extra_call_id"
+        const val EXTRA_CALL_ACTION = "extra_call_action"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -168,9 +179,12 @@ class MainActivity : ComponentActivity() {
         captureNotificationIntent(intent)
         setContent {
             val pendingNav by pendingNotifNav.collectAsState()
+            val pendingCall by pendingCallAction.collectAsState()
             FriendBookAppGate(
                 pendingNotifNav = pendingNav,
                 onConsumePendingNotifNav = { _pendingNotifNav.value = null },
+                pendingCallAction = pendingCall,
+                onConsumePendingCallAction = { _pendingCallAction.value = null },
             )
         }
     }
@@ -195,6 +209,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun captureNotificationIntent(intent: Intent?) {
+        val callId = intent?.getStringExtra(EXTRA_CALL_ID)
+        val callAction = intent?.getStringExtra(EXTRA_CALL_ACTION)
+        if (!callId.isNullOrBlank() && !callAction.isNullOrBlank()) {
+            _pendingCallAction.value = callId to callAction
+            intent.removeExtra(EXTRA_CALL_ID)
+            intent.removeExtra(EXTRA_CALL_ACTION)
+        }
         val type = intent?.getStringExtra(EXTRA_NOTIF_TYPE)
         if (!type.isNullOrBlank()) {
             val refId = intent.getStringExtra(EXTRA_NOTIF_REF_ID)
@@ -209,6 +230,8 @@ class MainActivity : ComponentActivity() {
 private fun FriendBookAppGate(
     pendingNotifNav: Pair<String, String?>?,
     onConsumePendingNotifNav: () -> Unit,
+    pendingCallAction: Pair<String, String>?,
+    onConsumePendingCallAction: () -> Unit,
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -296,9 +319,13 @@ private fun FriendBookAppGate(
                             prefs = prefs,
                             pendingNotifNav = pendingNotifNav,
                             onConsumePendingNotifNav = onConsumePendingNotifNav,
+                            pendingCallAction = pendingCallAction,
+                            onConsumePendingCallAction = onConsumePendingCallAction,
                             onSignOut = {
                                 pendingSignUpName = null
                                 pendingSignUpUsername = null
+                                FriendBookRealtimeService.stop(appContext)
+                                RealtimeNotificationCoordinator.clear()
                                 scope.launch {
                                     withContext(NonCancellable) {
                                         try {
@@ -331,10 +358,13 @@ private fun AuthenticatedFriendBookApp(
     prefs: AppPreferences,
     pendingNotifNav: Pair<String, String?>?,
     onConsumePendingNotifNav: () -> Unit,
+    pendingCallAction: Pair<String, String>?,
+    onConsumePendingCallAction: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
     val strings = LocalStrings.current
 
     val vm: FriendBookViewModel = viewModel(
@@ -393,6 +423,8 @@ private fun AuthenticatedFriendBookApp(
     val suggestedUsers by vm.suggestedUsers.collectAsStateWithLifecycle()
     val isRefreshingSocial by vm.isRefreshingSocial.collectAsStateWithLifecycle()
     val isLoadingMoreReels by vm.isLoadingMoreReels.collectAsStateWithLifecycle()
+    val viewedProfile by vm.viewedProfile.collectAsStateWithLifecycle()
+    val isLoadingViewedProfile by vm.isLoadingViewedProfile.collectAsStateWithLifecycle()
 
     val bookmarkedPostIds = remember(bookmarks) {
         bookmarks.filter { it.itemType == "post" }.map { it.itemId }.toSet()
@@ -417,6 +449,24 @@ private fun AuthenticatedFriendBookApp(
     val savedReels = remember(reels, bookmarkedReelIds) {
         reels.filter { it.id in bookmarkedReelIds }
     }
+    val viewedUid = viewedProfile?.effectiveId
+    val viewedProfilePosts = remember(posts, viewedUid) {
+        if (viewedUid.isNullOrBlank()) emptyList()
+        else posts.filter { !it.isStarter && !StarterMediaCatalog.isStarterId(it.id) && it.authorId == viewedUid }
+    }
+    val viewedProfileReels = remember(reels, viewedUid) {
+        if (viewedUid.isNullOrBlank()) emptyList()
+        else reels.filter {
+            it.authorId == viewedUid &&
+                !it.isStarter &&
+                !StarterMediaCatalog.isStarterId(it.id) &&
+                it.sourceLabel.isNullOrBlank()
+        }
+    }
+    val viewedProfileStories = remember(stories, viewedUid) {
+        if (viewedUid.isNullOrBlank()) emptyList()
+        else stories.filter { it.authorId == viewedUid }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -429,6 +479,42 @@ private fun AuthenticatedFriendBookApp(
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+    }
+
+    // Track foreground state and ensure the background realtime listener service is running while signed in
+    DisposableEffect(lifecycleOwner, userId) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    RealtimeNotificationCoordinator.isAppInForeground = true
+                    FriendBookRealtimeService.start(appContext, userId)
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    RealtimeNotificationCoordinator.isAppInForeground = false
+                }
+                else -> Unit
+            }
+        }
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            RealtimeNotificationCoordinator.isAppInForeground = true
+            FriendBookRealtimeService.start(appContext, userId)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            RealtimeNotificationCoordinator.isAppInForeground = false
+        }
+    }
+
+    LaunchedEffect(pendingCallAction, activeCall?.record?.id) {
+        val (targetCallId, action) = pendingCallAction ?: return@LaunchedEffect
+        val current = activeCall
+        if (current != null && current.record.id == targetCallId) {
+            if (action == "accept" && current.isIncoming && !current.isAccepted) {
+                vm.acceptActiveCall()
+            }
+            onConsumePendingCallAction()
         }
     }
 
@@ -473,6 +559,7 @@ private fun AuthenticatedFriendBookApp(
 
     val handleNotificationNavigation: (String, String?) -> Unit = { type, refId ->
         showSettingsScreen = false
+        vm.closeUserProfile()
         when (type) {
             "friend_request" -> {
                 openConversationId = null
@@ -627,6 +714,56 @@ private fun AuthenticatedFriendBookApp(
                 } else {
                     openConversationId = null
                 }
+            }
+
+            viewedProfile != null -> {
+                val target = viewedProfile!!
+                val targetUid = target.effectiveId
+                UserProfileScreen(
+                    myUserId = userId,
+                    profile = target,
+                    isLoadingProfile = isLoadingViewedProfile,
+                    isFriend = friends.any { it.effectiveId == targetUid },
+                    isBlocked = blockedUsers.any { it.blockedId == targetUid },
+                    incomingRequest = incomingRequests.firstOrNull { it.senderId == targetUid },
+                    sentRequest = sentRequests.firstOrNull { it.receiverId == targetUid },
+                    posts = viewedProfilePosts,
+                    reels = viewedProfileReels,
+                    stories = viewedProfileStories,
+                    bookmarkedPostIds = bookmarkedPostIds,
+                    activePostComments = activePostComments,
+                    onBack = { vm.closeUserProfile() },
+                    onSendRequest = vm::sendFriendRequest,
+                    onAcceptRequest = vm::acceptFriendRequest,
+                    onRejectRequest = vm::rejectFriendRequest,
+                    onCancelRequest = vm::cancelFriendRequest,
+                    onRemoveFriend = vm::removeFriend,
+                    onBlockUser = vm::blockUser,
+                    onUnblockUser = vm::unblockUser,
+                    onReportUser = vm::reportUser,
+                    onMessageUser = { user ->
+                        vm.openDirectChat(user.effectiveId) { cid ->
+                            vm.closeUserProfile()
+                            openConversationId = cid
+                        }
+                    },
+                    onCallUser = { peer, type -> vm.startCall(peer, null, type) },
+                    onTogglePostLike = vm::togglePostLike,
+                    onTogglePostBookmark = { id -> vm.toggleBookmark(id, "post") },
+                    onDeletePost = vm::deletePost,
+                    onOpenPostComments = vm::openPostComments,
+                    onAddPostComment = vm::addComment,
+                    onDeletePostComment = vm::deleteComment,
+                    onOpenReel = { reel ->
+                        val idx = viewedProfileReels.indexOfFirst { it.id == reel.id }
+                        if (idx >= 0) {
+                            reelsViewerSource = "viewed_profile"
+                            reelsViewerStartIndex = idx
+                        }
+                    },
+                    onStoryViewed = vm::markStoryViewed,
+                    onDeleteStory = vm::deleteStory,
+                )
             }
 
             else -> {
@@ -853,6 +990,7 @@ private fun AuthenticatedFriendBookApp(
                                         },
                                         isLoadingMoreReels = isLoadingMoreReels,
                                         onLoadMoreReels = vm::loadMoreReels,
+                                        onOpenUserProfile = vm::openUserProfile,
                                     )
                                     3 -> NotificationsScreen(
                                         myUserId = userId,
@@ -1024,6 +1162,7 @@ private fun AuthenticatedFriendBookApp(
             val viewerReels = when (reelsViewerSource) {
                 "my_profile" -> myReels
                 "saved" -> savedReels
+                "viewed_profile" -> viewedProfileReels
                 else -> reels
             }
             if (viewerReels.isNotEmpty()) {

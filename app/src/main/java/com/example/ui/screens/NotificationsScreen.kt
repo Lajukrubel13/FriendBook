@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.AppNotification
@@ -203,7 +204,9 @@ fun NotificationsScreen(
                         val peer = call.peerProfile
                         Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 UserAvatar(
@@ -213,7 +216,12 @@ fun NotificationsScreen(
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(peer?.displayName ?: "FriendBook User", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        text = peer?.displayName ?: "FriendBook User",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
                                             imageVector = if (isOutgoing) Icons.Rounded.CallMade else Icons.Rounded.CallReceived,
@@ -226,16 +234,33 @@ fun NotificationsScreen(
                                             text = "${call.status.replaceFirstChar { it.uppercase() }} • ${call.durationSeconds}s • ${formatRelativeTimestamp(call.createdAt)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
                                 if (peer != null) {
-                                    IconButton(onClick = { onRedial(peer, call.callType) }) {
-                                        Icon(
-                                            imageVector = if (call.callType == "video") Icons.Rounded.Videocam else Icons.Rounded.Call,
-                                            contentDescription = "Redial",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { onRedial(peer, "audio") },
+                                            modifier = Modifier.testTag("call_history_audio_${call.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Call,
+                                                contentDescription = strings.voiceCall,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onRedial(peer, "video") },
+                                            modifier = Modifier.testTag("call_history_video_${call.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Videocam,
+                                                contentDescription = strings.videoCall,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
                                     }
                                 }
                             }

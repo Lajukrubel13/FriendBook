@@ -19,6 +19,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.service.FriendBookRealtimeService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,8 +58,19 @@ class CallRingtoneManager(context: Context) {
         private const val TAG = "CallRingtone"
         private const val CHANNEL_CALLS = "friendbook_incoming_call_v3"
         private const val CALL_NOTIFICATION_ID = 9001
+        private const val REQ_CODE_ANSWER = 9002
+        private const val REQ_CODE_DECLINE = 9003
         private const val WAKE_LOCK_TIMEOUT_MS = 30_000L
         private val VIBRATION_PATTERN = longArrayOf(0L, 900L, 900L)
+
+        @Volatile
+        private var instance: CallRingtoneManager? = null
+
+        fun getInstance(context: Context): CallRingtoneManager {
+            return instance ?: synchronized(this) {
+                instance ?: CallRingtoneManager(context.applicationContext).also { instance = it }
+            }
+        }
     }
 
     init {
@@ -84,7 +96,12 @@ class CallRingtoneManager(context: Context) {
         }
     }
 
-    fun startIncomingRingtone(callerName: String, isVideo: Boolean, showNotification: Boolean = true) {
+    fun startIncomingRingtone(
+        callerName: String,
+        isVideo: Boolean,
+        showNotification: Boolean = true,
+        callId: String? = null,
+    ) {
         if (!isRingingIncoming.compareAndSet(false, true)) return
         val session = sessionCounter.incrementAndGet()
         isPlayingRingback.set(false)
@@ -95,7 +112,7 @@ class CallRingtoneManager(context: Context) {
 
             wakeUpScreen()
             if (showNotification) {
-                postIncomingCallNotification(callerName, isVideo)
+                postIncomingCallNotification(callerName, isVideo, callId)
             }
 
             val ringerMode = audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
@@ -260,12 +277,15 @@ class CallRingtoneManager(context: Context) {
         }
     }
 
-    private fun postIncomingCallNotification(callerName: String, isVideo: Boolean) {
+    private fun postIncomingCallNotification(callerName: String, isVideo: Boolean, callId: String?) {
         try {
             ensureCallNotificationChannel()
             val intent = Intent(appContext, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(MainActivity.EXTRA_NOTIF_TYPE, "incoming_call")
+                if (!callId.isNullOrBlank()) {
+                    putExtra(MainActivity.EXTRA_CALL_ID, callId)
+                }
             }
             val pendingIntent = PendingIntent.getActivity(
                 appContext,
@@ -273,8 +293,9 @@ class CallRingtoneManager(context: Context) {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+
             val title = if (isVideo) "Incoming Video Call" else "Incoming Voice Call"
-            val notification = NotificationCompat.Builder(appContext, CHANNEL_CALLS)
+            val builder = NotificationCompat.Builder(appContext, CHANNEL_CALLS)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText("$callerName is calling you…")
@@ -284,8 +305,38 @@ class CallRingtoneManager(context: Context) {
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setContentIntent(pendingIntent)
-                .build()
-            notificationManager?.notify(CALL_NOTIFICATION_ID, notification)
+
+            if (!callId.isNullOrBlank()) {
+                val answerIntent = Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(MainActivity.EXTRA_NOTIF_TYPE, "incoming_call")
+                    putExtra(MainActivity.EXTRA_CALL_ID, callId)
+                    putExtra(MainActivity.EXTRA_CALL_ACTION, "accept")
+                }
+                val answerPendingIntent = PendingIntent.getActivity(
+                    appContext,
+                    REQ_CODE_ANSWER,
+                    answerIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+
+                val declineIntent = Intent(appContext, FriendBookRealtimeService::class.java).apply {
+                    action = FriendBookRealtimeService.ACTION_DECLINE_CALL
+                    putExtra(FriendBookRealtimeService.EXTRA_CALL_ID, callId)
+                }
+                val declinePendingIntent = PendingIntent.getService(
+                    appContext,
+                    REQ_CODE_DECLINE,
+                    declineIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+
+                builder
+                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePendingIntent)
+                    .addAction(android.R.drawable.ic_menu_call, "Answer", answerPendingIntent)
+            }
+
+            notificationManager?.notify(CALL_NOTIFICATION_ID, builder.build())
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS not granted yet on Android 13+
         } catch (e: Exception) {

@@ -86,6 +86,7 @@ fun FriendsScreen(
     onBlockUser: (UserProfile) -> Unit,
     onUnblockUser: (String) -> Unit,
     onReportUser: (String, String, String) -> Unit,
+    onOpenUserProfile: (UserProfile) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -142,6 +143,7 @@ fun FriendsScreen(
                         items(friends, key = { it.id }) { friend ->
                             var menuOpen by remember { mutableStateOf(false) }
                             Surface(
+                                onClick = { onOpenUserProfile(friend) },
                                 shape = RoundedCornerShape(18.dp),
                                 color = MaterialTheme.colorScheme.surface,
                             ) {
@@ -209,7 +211,11 @@ fun FriendsScreen(
                     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(incomingRequests, key = { it.id }) { req ->
                             val user = req.otherProfile
-                            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                            Surface(
+                                onClick = { if (user != null) onOpenUserProfile(user) },
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -246,7 +252,11 @@ fun FriendsScreen(
                     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(sentRequests, key = { it.id }) { req ->
                             val user = req.otherProfile
-                            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                            Surface(
+                                onClick = { if (user != null) onOpenUserProfile(user) },
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -313,7 +323,11 @@ fun FriendsScreen(
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(suggestions, key = { it.id }) { user ->
                                     val pendingSent = sentRequests.any { it.receiverId == user.effectiveId }
-                                    Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                                    Surface(
+                                        onClick = { onOpenUserProfile(user) },
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                    ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -359,7 +373,11 @@ fun FriendsScreen(
                             items(searchResults, key = { it.id }) { user ->
                                 val alreadyFriend = friends.any { it.id == user.id }
                                 val pendingSent = sentRequests.any { it.receiverId == user.id }
-                                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                                Surface(
+                                    onClick = { onOpenUserProfile(user) },
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,

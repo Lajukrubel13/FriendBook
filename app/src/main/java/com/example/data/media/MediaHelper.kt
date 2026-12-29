@@ -14,6 +14,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.core.app.NotificationCompat
@@ -120,8 +121,26 @@ class MediaHelper(private val context: Context) {
                 .setContentIntent(pendingIntent)
                 .build()
             nm.notify(notifId, notification)
+            wakeScreenBriefly()
         } catch (_: SecurityException) {
             // Permission not granted on Android 13+; fail silently
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wakeScreenBriefly() {
+        try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            if (pm.isInteractive) return
+            val wl = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
+                "FriendBook:NotifWake",
+            )
+            wl.setReferenceCounted(false)
+            wl.acquire(2_500L)
+        } catch (_: Exception) {
         }
     }
 

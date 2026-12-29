@@ -193,23 +193,35 @@ class FriendBookRepository(
 
     suspend fun searchUsers(query: String): Result<List<UserProfile>> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
-        val clean = query.trim().trimStart('@').trim().lowercase()
+        val clean = query.trim().trimStart('@', '#').trim().lowercase().replace(Regex("\\s+"), " ")
         if (clean.length < 2) return Result.success(emptyList())
+        val tokens = clean.split(" ").filter { it.isNotEmpty() }
         return try {
             val snap = db.collection("profiles")
                 .whereEqualTo("allowFriendRequests", true)
-                .limit(200)
+                .limit(500)
                 .get()
                 .await()
             val matches = snap.toObjects(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .filter { it.effectiveId != uid }
-                .filter {
-                    val normUsername = it.username.trim().trimStart('@')
-                    it.fullName.contains(clean, ignoreCase = true) ||
-                        normUsername.contains(clean, ignoreCase = true) ||
-                        it.uniqueCode.contains(clean, ignoreCase = true) ||
-                        it.searchKey.contains(clean)
+                .mapNotNull { profile ->
+                    val normName = profile.fullName.trim().lowercase().replace(Regex("\\s+"), " ")
+                    val normUsername = profile.username.trim().trimStart('@').lowercase()
+                    val normCode = profile.uniqueCode.trim().lowercase()
+                    val normSearchKey = profile.searchKey.trim().lowercase().replace(Regex("\\s+"), " ")
+                    val haystack = "$normName $normUsername $normCode $normSearchKey"
+                    val isMatch = haystack.contains(clean) || tokens.all { token -> haystack.contains(token) }
+                    if (!isMatch) return@mapNotNull null
+                    val rank = when {
+                        normName == clean || normUsername == clean || normCode == clean -> 0
+                        normName.startsWith(clean) || normUsername.startsWith(clean) -> 1
+                        normName.contains(clean) || normUsername.contains(clean) || normCode.contains(clean) -> 2
+                        else -> 3
+                    }
+                    rank to profile
                 }
+                .sortedWith(compareBy({ it.first }, { it.second.displayName.lowercase() }))
+                .map { it.second }
             Result.success(matches)
         } catch (e: CancellationException) {
             throw e

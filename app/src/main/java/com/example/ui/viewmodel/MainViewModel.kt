@@ -33,6 +33,7 @@ import com.example.data.repository.SocialRepository
 import com.example.data.webrtc.CallRingtoneManager
 import com.example.data.webrtc.WebRtcCallManager
 import com.example.data.webrtc.WebRtcConnectionState
+import com.example.service.RealtimeNotificationCoordinator
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -101,12 +102,19 @@ class FriendBookViewModel(
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
+    private val _viewedProfile = MutableStateFlow<UserProfile?>(null)
+    val viewedProfile: StateFlow<UserProfile?> = _viewedProfile.asStateFlow()
+
+    private val _isLoadingViewedProfile = MutableStateFlow(false)
+    val isLoadingViewedProfile: StateFlow<Boolean> = _isLoadingViewedProfile.asStateFlow()
+
     private var searchJob: Job? = null
+    private var viewedProfileJob: Job? = null
 
     private val _activeCall = MutableStateFlow<ActiveCallUiState?>(null)
     val activeCall: StateFlow<ActiveCallUiState?> = _activeCall.asStateFlow()
 
-    private val ringtoneManager = CallRingtoneManager(appContext)
+    private val ringtoneManager = CallRingtoneManager.getInstance(appContext)
     private var webRtcManager: WebRtcCallManager? = null
     private var activeCallIdForRtc: String? = null
     private var iceCandidatesJob: Job? = null
@@ -478,6 +486,7 @@ class FriendBookViewModel(
                     val incoming = calls.firstOrNull { it.calleeId == currentUserId && it.status == "ringing" }
                     val peer = incoming?.peerProfile
                     if (incoming != null && peer != null) {
+                        RealtimeNotificationCoordinator.activeCallId = incoming.id
                         _activeCall.value = ActiveCallUiState(
                             record = incoming,
                             peer = peer,
@@ -489,6 +498,7 @@ class FriendBookViewModel(
                             callerName = peer.displayName,
                             isVideo = incoming.callType == "video",
                             showNotification = preferences.value.pushCallsEnabled,
+                            callId = incoming.id,
                         )
                     }
                 }
@@ -519,7 +529,7 @@ class FriendBookViewModel(
                                     "group_update" -> prefs.pushGroupsEnabled
                                     else -> true
                                 }
-                                if (allowed) {
+                                if (allowed && RealtimeNotificationCoordinator.tryMarkNotificationShown(notif.id)) {
                                     repository.mediaHelper.showLocalNotification(
                                         title = notif.title,
                                         body = notif.body,
@@ -528,6 +538,8 @@ class FriendBookViewModel(
                                         referenceId = notif.referenceId,
                                     )
                                 }
+                            } else {
+                                RealtimeNotificationCoordinator.markNotificationAlreadySeen(notif.id)
                             }
                         }
                     }
@@ -537,10 +549,11 @@ class FriendBookViewModel(
                 list.forEach { notif ->
                     if (notif.isRead || notif.id in shownSystemNotifIds) return@forEach
                     shownSystemNotifIds.add(notif.id)
-                    // Incoming calls already trigger a full-screen call alert in CallRingtoneManager
+                    // Incoming calls already trigger a call alert in CallRingtoneManager
                     if (notif.type == "incoming_call") return@forEach
                     // Suppress alert if user is currently viewing the exact conversation
                     if (notif.type == "message" && !notif.referenceId.isNullOrBlank() && notif.referenceId == _openConversationId.value) {
+                        RealtimeNotificationCoordinator.markNotificationAlreadySeen(notif.id)
                         return@forEach
                     }
                     val allowed = when (notif.type) {
@@ -549,7 +562,7 @@ class FriendBookViewModel(
                         "group_update" -> prefs.pushGroupsEnabled
                         else -> true
                     }
-                    if (allowed) {
+                    if (allowed && RealtimeNotificationCoordinator.tryMarkNotificationShown(notif.id)) {
                         repository.mediaHelper.showLocalNotification(
                             title = notif.title,
                             body = notif.body,
@@ -569,6 +582,7 @@ class FriendBookViewModel(
 
     fun setOpenConversation(conversationId: String?) {
         _openConversationId.value = conversationId
+        RealtimeNotificationCoordinator.openConversationId = conversationId
     }
 
     fun testConnection() {
@@ -614,6 +628,31 @@ class FriendBookViewModel(
             )
             _isSearching.value = false
         }
+    }
+
+    fun openUserProfile(initial: UserProfile) {
+        val uid = initial.effectiveId
+        if (uid.isBlank()) return
+        viewedProfileJob?.cancel()
+        val cached = _profileCache.value[uid]
+        _viewedProfile.value = cached ?: initial
+        _isLoadingViewedProfile.value = true
+        viewedProfileJob = viewModelScope.launch {
+            val fetched = repository.fetchProfilesByIds(listOf(uid))[uid]
+            if (fetched != null) {
+                _profileCache.value = _profileCache.value + (uid to fetched)
+                if (_viewedProfile.value?.effectiveId == uid) {
+                    _viewedProfile.value = fetched
+                }
+            }
+            _isLoadingViewedProfile.value = false
+        }
+    }
+
+    fun closeUserProfile() {
+        viewedProfileJob?.cancel()
+        _isLoadingViewedProfile.value = false
+        _viewedProfile.value = null
     }
 
     fun sendFriendRequest(target: UserProfile) {
@@ -882,6 +921,7 @@ class FriendBookViewModel(
         viewModelScope.launch {
             repository.initiateCall(currentProfile.value, peer, conversationId, callType).fold(
                 onSuccess = { rec ->
+                    RealtimeNotificationCoordinator.activeCallId = rec.id
                     _activeCall.value = ActiveCallUiState(
                         record = rec,
                         peer = peer,
@@ -1511,6 +1551,7 @@ class FriendBookViewModel(
     }
 
     private fun cleanupActiveCall() {
+        RealtimeNotificationCoordinator.activeCallId = null
         ringtoneManager.stop()
         callTimerJob?.cancel()
         callTimerJob = null

@@ -21,10 +21,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tag
@@ -34,6 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +48,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -76,6 +81,7 @@ import com.example.data.model.SocialPost
 import com.example.data.model.UserProfile
 import com.example.data.model.extractHashtags
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.UserAvatar
 import com.example.ui.localization.LocalStrings
 import com.example.ui.theme.friendBookBrandBrush
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -134,6 +140,7 @@ fun ExploreScreen(
     onOpenReelsViewer: (Int) -> Unit,
     isLoadingMoreReels: Boolean = false,
     onLoadMoreReels: () -> Unit = {},
+    onOpenUserProfile: (UserProfile) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val strings = LocalStrings.current
@@ -172,6 +179,10 @@ fun ExploreScreen(
     }
 
     val normalizedQuery = remember(searchQuery) { searchQuery.trim().trimStart('#', '@').lowercase() }
+    val isPeopleSearchActive = activeHashtag == null && !searchQuery.trimStart().startsWith("#") && normalizedQuery.length >= 2
+    val visibleUserResults = remember(searchResults, blockedUsers) {
+        searchResults.filter { u -> blockedUsers.none { it.blockedId == u.effectiveId } }
+    }
     val newPeople = remember(suggestedUsers, friends, blockedUsers) {
         suggestedUsers.filter { u ->
             friends.none { it.effectiveId == u.effectiveId } &&
@@ -268,7 +279,12 @@ fun ExploreScreen(
                 value = searchQuery,
                 onValueChange = { q ->
                     searchQuery = q
-                    if (!q.startsWith("#")) activeHashtag = null
+                    if (!q.trimStart().startsWith("#")) {
+                        activeHashtag = null
+                        onSearchUsers(q)
+                    } else {
+                        onSearchUsers("")
+                    }
                 },
                 placeholder = { Text(strings.searchExploreHint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
@@ -277,11 +293,20 @@ fun ExploreScreen(
                         IconButton(onClick = {
                             searchQuery = ""
                             activeHashtag = null
+                            onSearchUsers("")
                         }) {
                             Icon(Icons.Rounded.Close, contentDescription = strings.cancel)
                         }
                     }
                 },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        if (!searchQuery.trimStart().startsWith("#")) {
+                            onSearchUsers(searchQuery)
+                        }
+                    }
+                ),
                 singleLine = true,
                 shape = RoundedCornerShape(50),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -344,6 +369,7 @@ fun ExploreScreen(
                 onBlockUser = onBlockUser,
                 onUnblockUser = onUnblockUser,
                 onReportUser = onReportUser,
+                onOpenUserProfile = onOpenUserProfile,
                 modifier = Modifier.weight(1f),
             )
         } else {
@@ -416,6 +442,142 @@ fun ExploreScreen(
                         }
                     }
 
+                    // Live People Search Results directly inside Explore when typing a name/@username/ID
+                    if (isPeopleSearchActive) {
+                        item(key = "explore_people_search_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (visibleUserResults.isNotEmpty()) {
+                                        "${strings.peopleTab} (${visibleUserResults.size})"
+                                    } else {
+                                        strings.peopleTab
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { section = 4 }) {
+                                    Text(strings.seeAll)
+                                }
+                            }
+                        }
+                        if (isSearching) {
+                            item(key = "explore_people_search_loading") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(
+                                        text = strings.searchUsersHint,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        } else if (visibleUserResults.isEmpty()) {
+                            item(key = "explore_people_search_empty") {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = "No matching profile found for \"${searchQuery.trim()}\".",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            items(visibleUserResults, key = { "explore_user_${it.effectiveId}" }) { user ->
+                                val alreadyFriend = friends.any { it.effectiveId == user.effectiveId }
+                                val pendingSent = sentRequests.any { it.receiverId == user.effectiveId }
+                                Surface(
+                                    onClick = { onOpenUserProfile(user) },
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        .testTag("explore_user_result_${user.effectiveId}"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        UserAvatar(
+                                            name = user.displayName,
+                                            photoUrl = user.avatarUrl,
+                                            isOnline = user.isOnline && user.showOnlineStatus,
+                                            showOnlineBadge = true,
+                                            size = 48.dp,
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = user.displayName,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "@${user.username} • ${user.uniqueCode}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        when {
+                                            alreadyFriend -> FilledTonalButton(
+                                                onClick = { onMessageUser(user) },
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) {
+                                                Text(strings.messageBtn)
+                                            }
+                                            pendingSent -> OutlinedButton(
+                                                onClick = {},
+                                                enabled = false,
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) {
+                                                Text(strings.tabSent)
+                                            }
+                                            else -> Button(
+                                                onClick = { onSendRequest(user) },
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.PersonAdd,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(strings.addFriend)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     when (section) {
                         // 0: FOR YOU (Trending Tags + Suggested People + Featured Reels + 3-Col Mosaic Grid)
                         0 -> {
@@ -458,12 +620,13 @@ fun ExploreScreen(
                                 }
                             }
 
-                            if (newPeople.isNotEmpty()) {
+                            if (!isPeopleSearchActive && newPeople.isNotEmpty()) {
                                 item {
                                     SuggestedPeopleCarousel(
                                         users = newPeople.take(12),
                                         onAddFriend = onSendRequest,
                                         onSeeAll = { section = 4 },
+                                        onUserClick = onOpenUserProfile,
                                     )
                                 }
                             }
@@ -497,14 +660,16 @@ fun ExploreScreen(
                             }
 
                             if (tiles.isEmpty()) {
-                                item {
-                                    EmptyStateView(
-                                        illustrationRes = R.drawable.img_empty_messages,
-                                        title = strings.noPostsTitle,
-                                        subtitle = strings.noPostsSubtitle,
-                                        actionLabel = strings.createReel,
-                                        onAction = onCreateReelClick,
-                                    )
+                                if (!isPeopleSearchActive || (!isSearching && visibleUserResults.isEmpty())) {
+                                    item {
+                                        EmptyStateView(
+                                            illustrationRes = R.drawable.img_empty_messages,
+                                            title = strings.noPostsTitle,
+                                            subtitle = strings.noPostsSubtitle,
+                                            actionLabel = strings.createReel,
+                                            onAction = onCreateReelClick,
+                                        )
+                                    }
                                 }
                             } else {
                                 item {
