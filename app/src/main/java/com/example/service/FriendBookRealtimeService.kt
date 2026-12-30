@@ -42,10 +42,10 @@ import kotlinx.coroutines.launch
 class FriendBookRealtimeService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private lateinit var db: FirebaseFirestore
-    private lateinit var mediaHelper: MediaHelper
-    private lateinit var ringtoneManager: CallRingtoneManager
-    private lateinit var sessionPrefs: SessionPreferences
+    private var db: FirebaseFirestore? = null
+    private var mediaHelper: MediaHelper? = null
+    private var ringtoneManager: CallRingtoneManager? = null
+    private var sessionPrefs: SessionPreferences? = null
 
     private var listeningUserId: String? = null
     private var callsListener: ListenerRegistration? = null
@@ -98,21 +98,38 @@ class FriendBookRealtimeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        db = FirebaseFirestore.getInstance(getString(R.string.firestore_database_id))
-        mediaHelper = MediaHelper(applicationContext)
-        ringtoneManager = CallRingtoneManager.getInstance(applicationContext)
-        sessionPrefs = SessionPreferences(applicationContext)
-        scope.launch {
-            sessionPrefs.preferencesFlow.collect { cachedPrefs = it }
-        }
+        // Call startForeground() immediately so Android 12+ never ANRs/crashes on service start.
         startAsForeground()
+
+        try {
+            val dbId = runCatching { getString(R.string.firestore_database_id) }.getOrNull()
+            db = if (!dbId.isNullOrBlank()) {
+                FirebaseFirestore.getInstance(dbId)
+            } else {
+                FirebaseFirestore.getInstance()
+            }
+            mediaHelper = MediaHelper(applicationContext)
+            ringtoneManager = CallRingtoneManager.getInstance(applicationContext)
+            sessionPrefs = SessionPreferences(applicationContext)
+            scope.launch {
+                try {
+                    sessionPrefs?.preferencesFlow?.collect { cachedPrefs = it }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Preferences flow error", e)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize service dependencies", e)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startAsForeground()
+
         when (intent?.action) {
             ACTION_STOP -> {
                 detachListeners()
-                ringtoneManager.stop()
+                runCatching { ringtoneManager?.stop() }
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -122,7 +139,7 @@ class FriendBookRealtimeService : Service() {
                 if (!callId.isNullOrBlank()) {
                     declineCall(callId)
                 }
-                val uid = listeningUserId ?: Firebase.auth.currentUser?.uid
+                val uid = listeningUserId ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
                 if (uid.isNullOrBlank()) {
                     stopSelf()
                     return START_NOT_STICKY
@@ -131,9 +148,8 @@ class FriendBookRealtimeService : Service() {
             }
 
             else -> {
-                startAsForeground()
                 val uid = intent?.getStringExtra(EXTRA_USER_ID)?.takeIf { it.isNotBlank() }
-                    ?: Firebase.auth.currentUser?.uid
+                    ?: runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
                 if (uid.isNullOrBlank()) {
                     stopSelf()
                     return START_NOT_STICKY
@@ -158,7 +174,9 @@ class FriendBookRealtimeService : Service() {
         try {
             ensureServiceChannel()
             val openIntent = Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
             val pendingIntent = PendingIntent.getActivity(
                 this,
@@ -166,15 +184,20 @@ class FriendBookRealtimeService : Service() {
                 openIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+            val title = runCatching { getString(R.string.realtime_service_title) }
+                .getOrDefault("FriendBook")
+            val text = runCatching { getString(R.string.realtime_service_text) }
+                .getOrDefault("Real-time sync active")
+
             val notification: Notification = NotificationCompat.Builder(this, CHANNEL_SERVICE)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle(getString(R.string.realtime_service_title))
-                .setContentText(getString(R.string.realtime_service_text))
+                .setContentTitle(title)
+                .setContentText(text)
                 .setOngoing(true)
                 .setSilent(true)
-                .setPriority(NotificationCompat.PRIORITY_MIN)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
-                .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setContentIntent(pendingIntent)
                 .build()
 
@@ -187,8 +210,12 @@ class FriendBookRealtimeService : Service() {
             } else {
                 startForeground(SERVICE_NOTIF_ID, notification)
             }
+        } catch (e: SecurityException) {
+            Log.e(TAG, "SecurityException in startForeground", e)
+            stopSelf()
         } catch (e: Exception) {
-            Log.w(TAG, "startForeground failed", e)
+            Log.e(TAG, "startForeground failed", e)
+            stopSelf()
         }
     }
 
@@ -196,22 +223,27 @@ class FriendBookRealtimeService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (nm.getNotificationChannel(CHANNEL_SERVICE) != null) return
+            val channelName = runCatching { getString(R.string.realtime_service_channel_name) }
+                .getOrDefault("FriendBook Sync")
+            val channelDesc = runCatching { getString(R.string.realtime_service_text) }
+                .getOrDefault("Real-time sync active")
             val channel = NotificationChannel(
                 CHANNEL_SERVICE,
-                getString(R.string.realtime_service_channel_name),
-                NotificationManager.IMPORTANCE_MIN,
+                channelName,
+                NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = getString(R.string.realtime_service_text)
+                description = channelDesc
                 setShowBadge(false)
                 setSound(null, null)
                 enableVibration(false)
-                lockscreenVisibility = Notification.VISIBILITY_SECRET
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             nm.createNotificationChannel(channel)
         }
     }
 
     private fun attachListeners(userId: String) {
+        val firestore = db ?: return
         detachListeners()
         listeningUserId = userId
         RealtimeNotificationCoordinator.activeUserId = userId
@@ -220,12 +252,12 @@ class FriendBookRealtimeService : Service() {
 
         scope.launch {
             try {
-                cachedPrefs = sessionPrefs.preferencesFlow.first()
+                sessionPrefs?.preferencesFlow?.first()?.let { cachedPrefs = it }
             } catch (_: Exception) {
             }
         }
 
-        callsListener = db.collection("calls")
+        callsListener = firestore.collection("calls")
             .whereArrayContains("participantUids", userId)
             .addSnapshotListener { snap, error ->
                 if (error != null || snap == null) {
@@ -236,7 +268,7 @@ class FriendBookRealtimeService : Service() {
                 handleCallsSnapshot(userId, calls)
             }
 
-        notificationsListener = db.collection("notifications")
+        notificationsListener = firestore.collection("notifications")
             .whereEqualTo("userId", userId)
             .addSnapshotListener { snap, error ->
                 if (error != null || snap == null) {
@@ -265,7 +297,6 @@ class FriendBookRealtimeService : Service() {
         }
 
         if (incomingRinging != null) {
-            // If foreground UI already handles this active call, avoid duplicate ringing/notifications.
             if (RealtimeNotificationCoordinator.isAppInForeground &&
                 RealtimeNotificationCoordinator.activeCallId == incomingRinging.id
             ) {
@@ -275,7 +306,7 @@ class FriendBookRealtimeService : Service() {
             serviceRingingCallId = incomingRinging.id
             val callerName = incomingRinging.callerName.ifBlank { "FriendBook User" }
             val isVideo = incomingRinging.callType == "video"
-            ringtoneManager.startIncomingRingtone(
+            ringtoneManager?.startIncomingRingtone(
                 callerName = callerName,
                 isVideo = isVideo,
                 showNotification = cachedPrefs.pushCallsEnabled,
@@ -285,13 +316,12 @@ class FriendBookRealtimeService : Service() {
             val prevRinging = serviceRingingCallId
             if (prevRinging != null) {
                 serviceRingingCallId = null
-                // Stop ringtone if this call is no longer ringing (caller cancelled, answered, or declined).
                 if (RealtimeNotificationCoordinator.activeCallId != prevRinging) {
-                    ringtoneManager.stop()
+                    ringtoneManager?.stop()
                 } else {
                     val callDoc = calls.firstOrNull { it.id == prevRinging }
                     if (callDoc == null || callDoc.status != "ringing") {
-                        ringtoneManager.stop()
+                        ringtoneManager?.stop()
                     }
                 }
             }
@@ -342,7 +372,7 @@ class FriendBookRealtimeService : Service() {
         }
         if (!RealtimeNotificationCoordinator.tryMarkNotificationShown(notif.id)) return
 
-        mediaHelper.showLocalNotification(
+        mediaHelper?.showLocalNotification(
             title = notif.title,
             body = notif.body,
             isSocialOrCall = notif.type != "message",
@@ -352,11 +382,12 @@ class FriendBookRealtimeService : Service() {
     }
 
     private fun declineCall(callId: String) {
+        val firestore = db ?: return
         serviceRingingCallId = null
-        ringtoneManager.stop()
+        ringtoneManager?.stop()
         scope.launch {
             try {
-                db.collection("calls").document(callId)
+                firestore.collection("calls").document(callId)
                     .update(
                         mapOf(
                             "status" to "rejected",
