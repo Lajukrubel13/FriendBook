@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.util.Log
 import com.example.data.local.SessionPreferences
 import com.example.data.media.MediaHelper
 import com.example.data.model.AppLanguage
@@ -24,6 +25,7 @@ import com.example.data.remote.OperationType
 import com.example.data.remote.handleFirestoreError
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -104,11 +106,32 @@ class FriendBookRepository(
                     "lastSeen" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-                docRef.update(updates).await()
+                val cleanPrefName = preferredFullName?.trim()?.takeIf { it.isNotBlank() }
+                if (cleanPrefName != null && (existing?.fullName.isNullOrBlank() || existing?.fullName == "FriendBook User")) {
+                    updates["fullName"] = cleanPrefName.take(100)
+                    val safeUser = (preferredUsername?.trim()?.takeIf { it.isNotBlank() }
+                        ?: existing?.username
+                        ?: "user${uid.take(6).lowercase()}")
+                        .lowercase()
+                        .replace(Regex("[^a-z0-9._]"), "")
+                        .ifBlank { "user${uid.take(6).lowercase()}" }
+                        .take(28)
+                    val code = existing?.uniqueCode?.ifBlank { "FB-${uid.take(8).uppercase()}" } ?: "FB-${uid.take(8).uppercase()}"
+                    updates["username"] = safeUser
+                    updates["searchKey"] = "$cleanPrefName $safeUser $code".lowercase().take(200)
+                }
+                try {
+                    docRef.update(updates).await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, OperationType.UPDATE, path)
+                }
                 Result.success(existing ?: UserProfile(id = uid, userId = uid))
             } else {
                 val user = auth.currentUser
-                val rawName = preferredFullName?.trim()?.takeIf { it.isNotBlank() }
+                val cleanPrefName = preferredFullName?.trim()?.takeIf { it.isNotBlank() }
+                val rawName = cleanPrefName
                     ?: user?.displayName?.takeIf { it.isNotBlank() }
                     ?: "FriendBook User"
                 val baseUsername = (preferredUsername?.trim()?.takeIf { it.isNotBlank() }
@@ -137,9 +160,46 @@ class FriendBookRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ).cleanMap()
                 docRef.set(payload).await()
-                val created = docRef.get().await()
-                    .toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    ?: UserProfile(id = uid, userId = uid, uniqueCode = code, fullName = rawName, username = baseUsername)
+                val fallbackProfile = UserProfile(
+                    id = uid,
+                    userId = uid,
+                    uniqueCode = code,
+                    fullName = rawName,
+                    username = baseUsername,
+                )
+                val created = try {
+                    docRef.get().await()
+                        .toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?: fallbackProfile
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    fallbackProfile
+                }
+                if (user != null && cleanPrefName != null) {
+                    if (user.displayName.isNullOrBlank()) {
+                        try {
+                            user.updateProfile(
+                                UserProfileChangeRequest.Builder()
+                                    .setDisplayName(cleanPrefName)
+                                    .build()
+                            ).await()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("Auth", "Failed to set Firebase display name", e)
+                        }
+                    }
+                    if (!user.isEmailVerified) {
+                        try {
+                            user.sendEmailVerification().await()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("Auth", "Failed to send verification email", e)
+                        }
+                    }
+                }
                 Result.success(created)
             }
         } catch (e: CancellationException) {

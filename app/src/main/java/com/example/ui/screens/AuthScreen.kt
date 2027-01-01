@@ -186,6 +186,7 @@ fun AuthScreen(
     language: AppLanguage,
     onToggleLanguage: () -> Unit,
     onSignUpProfileReady: (fullName: String, username: String) -> Unit,
+    onSignUpFailed: () -> Unit = {},
 ) {
     val strings = LocalStrings.current
     val context = LocalContext.current
@@ -234,6 +235,7 @@ fun AuthScreen(
     }
 
     fun launchEmailSignUp() {
+        if (busy) return
         val cleanName = fullName.trim()
         val cleanUser = username.trim().lowercase()
         val cleanEmail = email.trim()
@@ -249,28 +251,15 @@ fun AuthScreen(
             busy = true
             clearNotices()
             try {
+                // Save intended name/username before account creation so the authenticated
+                // screen's ViewModel completes Firestore profile setup, Auth displayName,
+                // and email verification without being cancelled when AuthScreen unmounts.
                 onSignUpProfileReady(cleanName, cleanUser)
-                val result = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
-                val user = result.user
-                if (user != null) {
-                    try {
-                        user.updateProfile(
-                            UserProfileChangeRequest.Builder()
-                                .setDisplayName(cleanName)
-                                .build()
-                        ).await()
-                    } catch (e: Exception) {
-                        Log.w("Auth", "Failed to set Firebase display name", e)
-                    }
-                    try {
-                        user.sendEmailVerification().await()
-                    } catch (e: Exception) {
-                        Log.w("Auth", "Failed to send verification email", e)
-                    }
-                }
+                Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                onSignUpFailed()
                 Log.e("Auth", "Email sign-up error", e)
                 authError = formatFirebaseAuthError(e, language)
             } finally {
