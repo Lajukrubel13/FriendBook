@@ -32,6 +32,21 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Ensure google-services.json is present
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -f app/google-services.json ]; then
+            echo "Using repository app/google-services.json"
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Wrote app/google-services.json from GOOGLE_SERVICES_JSON secret"
+          else
+            echo "::error::app/google-services.json is missing! Without it, Firebase Auth (email sign-in/sign-up) and Google Sign-In will NOT work in the APK."
+            echo "Commit app/google-services.json to the repository or add it as the GOOGLE_SERVICES_JSON GitHub secret."
+            exit 1
+          fi
+
       - name: Check release signing secrets
         id: signing
         env:

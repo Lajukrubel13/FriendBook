@@ -70,6 +70,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import com.example.FriendBookApp
 import com.example.R
 import com.example.data.model.AppLanguage
 import com.example.ui.components.FriendBookLogoMark
@@ -177,7 +178,18 @@ private fun formatFirebaseAuthError(error: Exception, language: AppLanguage): St
         } else {
             "Network error. Check your internet connection and try again."
         }
-        else -> error.localizedMessage ?: if (isBn) "লগইন সম্পন্ন হয়নি।" else "Authentication failed."
+        else -> {
+            val msg = error.localizedMessage.orEmpty()
+            if (msg.contains("Default FirebaseApp is not initialized", ignoreCase = true)) {
+                if (isBn) {
+                    "এই APK-তে Firebase কনফিগারেশন (google-services.json) যুক্ত করা হয়নি। অনুগ্রহ করে app/google-services.json সহ অ্যাপটি আবার বিল্ড করুন।"
+                } else {
+                    "Firebase config (google-services.json) is missing in this APK build. Rebuild with app/google-services.json included."
+                }
+            } else {
+                msg.ifBlank { if (isBn) "লগইন সম্পন্ন হয়নি।" else "Authentication failed." }
+            }
+        }
     }
 }
 
@@ -208,7 +220,18 @@ fun AuthScreen(
         infoMessage = null
     }
 
+    fun ensureFirebaseOrShowError(): Boolean {
+        if (FriendBookApp.isFirebaseReady(context)) return true
+        authError = if (language == AppLanguage.BENGALI) {
+            "এই APK-তে Firebase কনফিগারেশন (google-services.json) যুক্ত করা হয়নি। অনুগ্রহ করে app/google-services.json সহ অ্যাপটি আবার বিল্ড করুন।"
+        } else {
+            "Firebase config (google-services.json) is missing in this APK build. Rebuild with app/google-services.json included."
+        }
+        return false
+    }
+
     fun launchEmailSignIn() {
+        if (busy) return
         val cleanEmail = email.trim()
         if (cleanEmail.isBlank() || password.isBlank()) {
             authError = if (language == AppLanguage.BENGALI) {
@@ -218,6 +241,7 @@ fun AuthScreen(
             }
             return
         }
+        if (!ensureFirebaseOrShowError()) return
         scope.launch {
             busy = true
             clearNotices()
@@ -247,6 +271,7 @@ fun AuthScreen(
             }
             return
         }
+        if (!ensureFirebaseOrShowError()) return
         scope.launch {
             busy = true
             clearNotices()
@@ -278,6 +303,7 @@ fun AuthScreen(
             }
             return
         }
+        if (!ensureFirebaseOrShowError()) return
         scope.launch {
             busy = true
             clearNotices()
@@ -306,6 +332,7 @@ fun AuthScreen(
             }
             return
         }
+        if (!ensureFirebaseOrShowError()) return
         scope.launch {
             busy = true
             clearNotices()
